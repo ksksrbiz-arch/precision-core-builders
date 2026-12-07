@@ -20,11 +20,19 @@ function getChatErrorMessage(status: number, fallback?: string): string {
   return fallback ?? "⚠️ AI temporarily unavailable. Please try again.";
 }
 
-const QUICK_PROMPTS = [
-  "What tasks are weather-sensitive?",
-  "Draft a client update email",
-  "Estimate framing labor for 2,000 sqft",
-  "Oregon permit checklist for addition",
+/**
+ * Starter prompts. This box talks to /api/ai-chat, the PUBLIC general-advisor
+ * surface: it has no project data, and any pricing word triggers the public
+ * "contact Eric for pricing" deflection. The old set asked it for live task
+ * data and a labor estimate — inside the admin dashboard, so Eric was told to
+ * contact Eric. Project questions belong to the Ops Co-pilot. Every prompt
+ * here must stay answerable as general guidance (see AIChatBox.test.ts).
+ */
+export const QUICK_PROMPTS = [
+  "What's the right sequence for a kitchen remodel?",
+  "ADU or addition: what are the tradeoffs?",
+  "What should be decided before framing starts?",
+  "How does Oregon weather affect a build schedule?",
 ];
 
 export default function AIChatBox({ compact = false }: { compact?: boolean }) {

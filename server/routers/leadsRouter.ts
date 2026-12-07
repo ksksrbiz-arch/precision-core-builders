@@ -26,7 +26,9 @@ export const leadsRouter = router({
         priority: PriorityEnum,
         reasoning: z.string().optional(),
         suggestedAction: z.string().optional(),
-        estimatedValue: z.number().nonnegative().nullable().optional(),
+        // No estimatedValue: the only producer was the AI scorer, and a model
+        // must never originate a dollar figure. zod strips the key if a stale
+        // client still sends one.
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -41,7 +43,9 @@ export const leadsRouter = router({
         priority: input.priority,
         reasoning: input.reasoning,
         suggested_action: input.suggestedAction,
-        estimated_value: input.estimatedValue ?? null,
+        // Only the website estimator (deterministic compute) sets a value,
+        // via submission-created. A manually scored lead has none.
+        estimated_value: null,
         scored_by: authorUuid(ctx.user),
       });
     }),

@@ -1,16 +1,12 @@
 import { scoreLead } from "../../server/_core/leadScoring";
-import {
-  checkRateLimit,
-  getClientIp,
-  rateLimitHeaders,
-} from "./_utils/rateLimiter";
 import { withGuards } from "./_lib/http";
 import { isLLMConfigError } from "./_lib/llm/prompts";
 import { z } from "zod";
 
-// Public, unauthenticated endpoint whose fields feed straight into an LLM
-// prompt (server/_core/leadScoring.ts) — bound every field so a caller can't
-// inflate token cost with an oversized field, even within the rate limit.
+// Admin-only: the Command Center's lead board is the only caller. It used to
+// be `auth: "none"`, which let anyone on the internet spend the LLM budget.
+// Fields still feed straight into an LLM prompt (server/_core/leadScoring.ts),
+// so every one stays bounded against token inflation.
 const leadSchema = z
   .object({
     name: z.string().trim().max(200).optional(),
@@ -26,22 +22,16 @@ const leadSchema = z
   });
 
 export const handler = withGuards(
-  { methods: ["POST"], auth: "none" },
-  async ({ event, json, error }) => {
-    // Rate limit: 30 requests per minute per IP (admin-only feature).
-    const ip = getClientIp(event.headers);
-    const rl = checkRateLimit(`lead-score:${ip}`, {
+  {
+    methods: ["POST"],
+    auth: "admin",
+    rateLimit: {
+      key: ({ user }) => `lead-score:${user?.id}`,
       maxRequests: 30,
       windowMs: 60_000,
-    });
-    if (!rl.allowed) {
-      return error(
-        429,
-        "Too many scoring requests. Please wait before trying again.",
-        rateLimitHeaders(rl)
-      );
-    }
-
+    },
+  },
+  async ({ event, json, error }) => {
     try {
       const rawLead = JSON.parse(event.body ?? "{}");
       const parsed = leadSchema.safeParse(rawLead);

@@ -24,6 +24,7 @@ import { useRealtimeTable } from "@/hooks/useRealtimeTable";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useMutationWithToast } from "@/_core/hooks/useMutationWithToast";
 import { trpc } from "@/lib/trpc";
+import { getAuthHeader } from "@/lib/authHeader";
 import {
   formatCompactCurrency,
   formatCurrency,
@@ -111,12 +112,12 @@ function StatCard({
 
 // ─── Lead Scoring Panel ────────────────────────────────────────────────────────
 
+// No dollar figure: the scorer is a model, and a model never originates one.
 const LeadScoreSchema = z.object({
   score: z.number().int().min(0).max(100),
   priority: z.enum(["low", "medium", "high", "urgent"]),
   reasoning: z.string(),
   suggestedAction: z.string(),
-  estimatedValue: z.number().nonnegative().nullable(),
 });
 type LeadScore = z.infer<typeof LeadScoreSchema>;
 
@@ -136,6 +137,8 @@ const PRIORITY_WEIGHT: Record<LeadScore["priority"], number> = {
 
 type SavedLead = LeadScore & {
   id: number;
+  /** Website-estimator figure (deterministic compute), when the lead has one. */
+  estimatedValue: number | null;
   scoredAt: number;
   name: string;
   projectType: string;
@@ -256,7 +259,10 @@ function LeadScoringPanel({ enabled }: { enabled: boolean }) {
     try {
       const res = await fetch("/api/lead-score", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(await getAuthHeader()),
+        },
         body: JSON.stringify(form),
         signal: request.signal,
       });
@@ -270,7 +276,7 @@ function LeadScoringPanel({ enabled }: { enabled: boolean }) {
       setResult(score);
       // Persist the scored lead to the shared prioritization board.
       createLead.mutate({
-        name: form.name || "Unnamed lead",
+        name: form.name.trim() || "Unnamed lead",
         projectType: form.projectType || undefined,
         budget: form.budget || undefined,
         location: form.location || undefined,
@@ -280,14 +286,16 @@ function LeadScoringPanel({ enabled }: { enabled: boolean }) {
         priority: score.priority,
         reasoning: score.reasoning || undefined,
         suggestedAction: score.suggestedAction || undefined,
-        estimatedValue: score.estimatedValue,
       });
     } catch (err) {
       if (request.signal.aborted) return;
+      const status = err instanceof Error ? err.message : "";
       setScoreError(
-        err instanceof Error && err.message === "HTTP 429"
+        status === "HTTP 429"
           ? "Rate limit reached. Please wait before scoring another lead."
-          : "AI scoring service is temporarily unavailable. Please try again."
+          : status === "HTTP 401" || status === "HTTP 403"
+            ? "Your admin session has expired. Sign in again to score leads."
+            : "AI scoring service is temporarily unavailable. Please try again."
       );
     } finally {
       if (!request.signal.aborted) setLoading(false);
@@ -468,14 +476,6 @@ function LeadScoringPanel({ enabled }: { enabled: boolean }) {
                   >
                     {result.priority.toUpperCase()}
                   </span>
-                  {result.estimatedValue && (
-                    <p className="text-xs text-muted-foreground mt-1">
-                      Est. value:{" "}
-                      <span className="text-primary font-semibold">
-                        {formatCurrency(result.estimatedValue)}
-                      </span>
-                    </p>
-                  )}
                 </div>
               </div>
               <p className="text-sm text-foreground mb-2">{result.reasoning}</p>
@@ -587,7 +587,11 @@ function LeadScoringPanel({ enabled }: { enabled: boolean }) {
                             {lead.estimatedValue ? (
                               <>
                                 {" · "}
-                                <span className="text-primary">
+                                <span
+                                  className="text-primary"
+                                  title="From the website estimator"
+                                >
+                                  Estimator{" "}
                                   {formatCurrency(lead.estimatedValue)}
                                 </span>
                               </>
@@ -727,10 +731,14 @@ export default function CommandCenter() {
   // dropped channel would otherwise leave a tile stale under a green badge.
   const isLive = projectsLive && ledgerLive && materialsLive && reportsLive;
 
+  // Like-for-like, as the Gross Margin card: costs logged so far against the
+  // budget of the projects that logged them. Charting the whole pipeline's
+  // estimate beside costs on a handful of jobs made every portfolio look far
+  // under budget.
   const budgetData = [
     {
-      name: "Estimated",
-      value: stats ? (stats.totalEstimated ?? 0) / 1000 : 0,
+      name: "Budget",
+      value: stats ? (stats.costedBasis ?? 0) / 1000 : 0,
     },
     {
       name: "Actual",
@@ -744,8 +752,7 @@ export default function CommandCenter() {
   // bars, which reads as "the chart is broken" rather than "nothing recorded
   // yet". Hold each chart back until it has something to draw.
   const hasStatusData = statusData.some(d => d.value > 0);
-  const hasBudgetData =
-    (stats?.totalEstimated ?? 0) > 0 || (stats?.totalActual ?? 0) > 0;
+  const hasBudgetData = (stats?.totalActual ?? 0) > 0;
 
   // Compact money: $950 · $248K · $2.4M. The old inline `${n/1000}k` rendered
   // a $2.4M pipeline as "$2400k" and rounded $1,499 down to "$1k".
@@ -1070,13 +1077,16 @@ export default function CommandCenter() {
               className="text-[10px] font-bold tracking-[0.18em] uppercase text-muted-foreground mb-4"
               style={{ fontFamily: "var(--font-condensed)" }}
             >
-              Budget Overview ($ thousands)
+              Budget vs Actual ($ thousands)
+            </p>
+            <p className="text-[10px] text-muted-foreground/70 -mt-3 mb-4">
+              Projects with logged costs
             </p>
             {!hasBudgetData ? (
               <div className="flex h-40 items-center justify-center text-sm text-muted-foreground">
                 {statsError
                   ? "Budget metrics unavailable"
-                  : "No budget data yet"}
+                  : "No costs logged yet"}
               </div>
             ) : (
               <ResponsiveContainer width="100%" height={160}>
@@ -1098,11 +1108,19 @@ export default function CommandCenter() {
                     itemSorter={keepSeriesOrder}
                     formatter={v => [formatCurrency(Number(v) * 1000), ""]}
                   />
-                  <Bar
-                    dataKey="value"
-                    fill={CHART_COLORS.primary}
-                    radius={[2, 2, 0, 0]}
-                  />
+                  <Bar dataKey="value" radius={[2, 2, 0, 0]}>
+                    {budgetData.map(d => (
+                      <Cell
+                        key={d.name}
+                        fill={
+                          d.name === "Actual" &&
+                          d.value > (budgetData[0]?.value ?? 0)
+                            ? CHART_COLORS.danger
+                            : CHART_COLORS.primary
+                        }
+                      />
+                    ))}
+                  </Bar>
                 </BarChart>
               </ResponsiveContainer>
             )}

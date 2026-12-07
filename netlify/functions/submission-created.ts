@@ -56,9 +56,8 @@ type FormData = Record<string, string>;
 
 /**
  * A form submission mapped onto the leads insert shape plus the input used to
- * AI-score it. `estimatedValue` overrides the scorer's guess when the form
- * carries a concrete figure (the estimator does); otherwise it's null and the
- * scored value is used.
+ * AI-score it. `estimatedValue` is the estimator's deterministic figure when
+ * the form carries one, else null — the AI scorer never supplies a value.
  */
 type NormalizedLead = {
   budget?: string;
@@ -285,7 +284,6 @@ export const handler: Handler = async event => {
         priority: "low" as const,
         reasoning: "Auto-scoring unavailable at submission time.",
         suggestedAction: "Review and score manually.",
-        estimatedValue: null,
       };
     }
 
@@ -300,7 +298,8 @@ export const handler: Handler = async event => {
       priority: scored.priority,
       reasoning: scored.reasoning,
       suggested_action: scored.suggestedAction,
-      estimated_value: lead.estimatedValue ?? scored.estimatedValue,
+      // Only the estimator's deterministic figure; never the scorer's.
+      estimated_value: lead.estimatedValue,
     });
     if (error) {
       console.error("[submission-created] insert failed:", error);

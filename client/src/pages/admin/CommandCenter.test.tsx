@@ -99,6 +99,10 @@ vi.mock("@/lib/trpc", () => {
   return { trpc: trpcProxy };
 });
 
+vi.mock("@/lib/authHeader", () => ({
+  getAuthHeader: async () => ({ Authorization: "Bearer admin-session" }),
+}));
+
 vi.mock("@/components/OpsCopilot", () => ({ default: () => null }));
 vi.mock("@/components/AIChatBox", () => ({ default: () => null }));
 
@@ -313,13 +317,46 @@ describe("Command Center audit regressions", () => {
       byStatus: {},
       totalEstimated: 250,
       totalActual: 125,
+      costedBasis: 250,
     };
     const CommandCenter = await loadPage();
     render(<CommandCenter />);
     expect(chartData).toContainEqual([
-      { name: "Estimated", value: 0.25 },
+      { name: "Budget", value: 0.25 },
       { name: "Actual", value: 0.125 },
     ]);
+  });
+
+  it("charts costs against the budget of costed projects, not the whole pipeline", async () => {
+    // $1.05M quoted, but the $100k of logged costs belongs to $300k of jobs.
+    // Charting $1.05M beside $100k made the book look 90% under budget.
+    statsData = {
+      total: 3,
+      byStatus: { lead: 1, active: 2 },
+      totalEstimated: 1_050_000,
+      totalActual: 100_000,
+      costedBasis: 300_000,
+    };
+    const CommandCenter = await loadPage();
+    render(<CommandCenter />);
+    expect(chartData).toContainEqual([
+      { name: "Budget", value: 300 },
+      { name: "Actual", value: 100 },
+    ]);
+    expect(screen.getByText("Projects with logged costs")).toBeTruthy();
+  });
+
+  it("says no costs are logged instead of charting the pipeline alone", async () => {
+    statsData = {
+      total: 1,
+      byStatus: { lead: 1 },
+      totalEstimated: 500_000,
+      totalActual: 0,
+      costedBasis: 0,
+    };
+    const CommandCenter = await loadPage();
+    render(<CommandCenter />);
+    expect(screen.getByText("No costs logged yet")).toBeTruthy();
   });
 
   it("gates the lead board query until admin auth is ready", async () => {
@@ -375,13 +412,68 @@ describe("Command Center audit regressions", () => {
     expect(screen.queryByText("999")).toBeNull();
   });
 
+  it("sends the admin session to the (admin-only) scoring endpoint", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      Response.json({
+        score: 70,
+        priority: "high",
+        reasoning: "r",
+        suggestedAction: "a",
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await openLeadPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Score This Lead" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
+      Authorization: "Bearer admin-session",
+    });
+  });
+
+  it.each([401, 403])(
+    "explains an expired admin session on HTTP %s",
+    async status => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(new Response("no", { status }))
+      );
+      await openLeadPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Score This Lead" }));
+      expect((await screen.findByRole("alert")).textContent).toMatch(
+        /session has expired/i
+      );
+      expect(createLead).not.toHaveBeenCalled();
+    }
+  );
+
+  it("never shows or saves a dollar figure from the AI scorer", async () => {
+    // An older server (or a model that ignores the prompt) may still send one.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json({
+          score: 90,
+          priority: "urgent",
+          reasoning: "Big job",
+          suggestedAction: "Call",
+          estimatedValue: 450000,
+        })
+      )
+    );
+    await openLeadPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Score This Lead" }));
+    await waitFor(() => expect(createLead).toHaveBeenCalled());
+    expect(createLead.mock.calls[0][0]).not.toHaveProperty("estimatedValue");
+    expect(screen.queryByText(/450,000/)).toBeNull();
+    expect(screen.queryByText(/Est\. value/)).toBeNull();
+  });
+
   it("persists a valid score, but clearly reports a subsequent save failure", async () => {
     const score = {
       score: 85,
       priority: "urgent",
       reasoning: "Detailed project",
       suggestedAction: "Call the lead",
-      estimatedValue: null,
     };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(score)));
     await openLeadPanel();
@@ -414,6 +506,8 @@ describe("Command Center audit regressions", () => {
       target: { value: "Inquiry" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Score This Lead" }));
+    // fetch runs once the auth header resolves.
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     const signal = fetchMock.mock.calls[0][1].signal as AbortSignal;
     unmount();
     expect(signal.aborted).toBe(true);

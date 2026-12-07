@@ -17,9 +17,9 @@ Return ONLY valid JSON:
   "score": <0-100>,
   "priority": "low"|"medium"|"high"|"urgent",
   "reasoning": "1-2 sentence explanation",
-  "suggestedAction": "Specific next action for Eric to take",
-  "estimatedValue": <estimated project value in dollars or null>
-}`;
+  "suggestedAction": "Specific next action for Eric to take"
+}
+Do not state or estimate any dollar amount of your own; refer only to the budget the lead gave.`;
 
 export type LeadInput = {
   name?: string;
@@ -33,12 +33,16 @@ export type LeadInput = {
 
 export type LeadPriority = "low" | "medium" | "high" | "urgent";
 
+/**
+ * Deliberately no dollar figure: a model must never originate one (CLAUDE.md
+ * non-negotiable 4). A lead's value comes from what the lead stated or from
+ * the deterministic estimator, never from the scorer.
+ */
 export type ScoredLead = {
   score: number;
   priority: LeadPriority;
   reasoning: string;
   suggestedAction: string;
-  estimatedValue: number | null;
 };
 
 const PRIORITIES: LeadPriority[] = ["low", "medium", "high", "urgent"];
@@ -89,19 +93,11 @@ export async function scoreLead(input: LeadInput): Promise<ScoredLead> {
   const priority = PRIORITIES.includes(raw.priority as LeadPriority)
     ? (raw.priority as LeadPriority)
     : priorityFromScore(score);
-  const estimatedValueNum =
-    typeof raw.estimatedValue === "number"
-      ? raw.estimatedValue
-      : parseFloat(String(raw.estimatedValue ?? ""));
-
   return {
     score,
     priority,
     reasoning: typeof raw.reasoning === "string" ? raw.reasoning : "",
     suggestedAction:
       typeof raw.suggestedAction === "string" ? raw.suggestedAction : "",
-    estimatedValue: Number.isFinite(estimatedValueNum)
-      ? estimatedValueNum
-      : null,
   };
 }
