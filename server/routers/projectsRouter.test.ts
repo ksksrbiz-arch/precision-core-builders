@@ -342,6 +342,8 @@ describe("Projects Router — repo delegation", () => {
     expect(res.totalActual).toBe(100);
     // total pipeline still includes everything
     expect(res.totalEstimated).toBe(90 + 200 + 1_000_000 + 500);
+    // Project 4's entries net to 0 but still count as logged costs.
+    expect(res.projectsWithCostEntries).toBe(3);
   });
 
   it("profitability computes margin/variance from the sources, actual cost from cost_adjustment ledger entries", async () => {

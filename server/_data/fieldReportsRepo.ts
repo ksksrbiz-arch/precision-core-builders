@@ -141,10 +141,13 @@ export async function getWeeklyStatsRows(
     Date.now() - 56 * 24 * 60 * 60 * 1000
   ).toISOString()
 ) {
-  const { data: rows } = await data
+  const { data: rows, error } = await data
     .from("field_reports")
     .select("report_date,published_to_client,issues_flagged")
     .order("report_date", { ascending: true })
     .gte("report_date", sinceIso);
+  // Throw rather than return []: an empty result zero-fills all eight weeks,
+  // which hides the activity chart and the dashboard's retry banner alike.
+  if (error) throw new Error(error.message);
   return rows ?? [];
 }

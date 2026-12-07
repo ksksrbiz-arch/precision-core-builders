@@ -53,6 +53,8 @@ const handlers = {
   search: () => import("../search"),
   "voice-to-report": () => import("../voice-to-report"),
   "vision-studio": () => import("../vision-studio"),
+  // Was auth: "none" — anyone could spend the LLM budget scoring leads.
+  "lead-score": () => import("../lead-score"),
 };
 
 describe.each(Object.entries(handlers))("%s is admin-only", (_name, load) => {

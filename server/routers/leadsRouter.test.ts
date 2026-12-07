@@ -81,7 +81,6 @@ const validLead = {
   priority: "high" as const,
   reasoning: "High budget, clear timeline.",
   suggestedAction: "Call within 24h.",
-  estimatedValue: 62000,
 };
 
 beforeEach(() => {
@@ -157,15 +156,17 @@ describe("Leads Router — repo delegation", () => {
       priority: "high",
       reasoning: "High budget, clear timeline.",
       suggested_action: "Call within 24h.",
-      estimated_value: 62000,
+      estimated_value: null,
       scored_by: ADMIN_UUID,
     });
   });
 
-  it("create coerces a missing estimatedValue to null", async () => {
+  it("create never stores a dollar figure sent by the client (model-originated)", async () => {
     createMock.mockResolvedValue({ id: 8 } as any);
-    const { estimatedValue: _omit, ...minimal } = validLead;
-    await admin().leads.create(minimal);
+    await admin().leads.create({
+      ...validLead,
+      estimatedValue: 62000,
+    } as typeof validLead);
     expect(createMock).toHaveBeenCalledTimes(1);
     expect(createMock.mock.calls[0][0]).toMatchObject({
       estimated_value: null,

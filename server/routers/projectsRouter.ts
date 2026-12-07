@@ -302,6 +302,11 @@ export const projectsRouter = router({
       // counts every lead and un-started job as pure profit — a portfolio with
       // $1M quoted and $50k spent read as a 95% margin. Comparing like with like
       // keeps the dashboard's Gross Margin honest.
+      // Projects with ANY cost entries. A net total can be zero or negative
+      // (supplier credits are negative cost_adjustment entries), so "costs
+      // logged" can't be read off totalActual's sign.
+      projectsWithCostEntries: all.filter(p => costTotals.has(p.id as number))
+        .length,
       costedBasis: all.reduce((s, p) => {
         if ((costTotals.get(p.id as number) ?? 0) <= 0) return s;
         return (

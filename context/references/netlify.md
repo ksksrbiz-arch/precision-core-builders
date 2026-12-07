@@ -48,7 +48,7 @@ These functions are **implemented** in `netlify/functions/` (20+ total). A repre
 | `estimate-project`         | Deterministic cost calculation + AI explanation (see `docs/ESTIMATING_BASIS.md`) |
 | `weather-schedule`         | Eugene, OR weather → schedule adjustments                                        |
 | `material-procurement`     | Shortage tracking + persisted purchase-order generation                          |
-| `lead-score`               | AI lead prioritization by type/budget/location                                   |
+| `lead-score`               | Admin-only AI lead prioritization; scores and ranks, never states a dollar value |
 | `stripe-billing`           | Invoice creation and billing actions                                             |
 | `stripe-webhook`           | Stripe events → ledger/billing reconciliation                                    |
 | `search`                   | Postgres full-text search across entities                                        |
