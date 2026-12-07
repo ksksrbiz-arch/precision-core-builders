@@ -125,6 +125,40 @@ export async function deleteProject(id: number) {
   return unwrapVoid(await data.from("projects").delete().eq("id", id));
 }
 
+/**
+ * Ids of archived projects. Child tables (materials, schedule, ledger, ...)
+ * carry no archived flag of their own, so live-book views use this to leave an
+ * archived job's rows out — see `liveProjectFilter`.
+ */
+export async function getArchivedProjectIds(): Promise<number[]> {
+  const { data: rows, error } = await data
+    .from("projects")
+    .select("id")
+    .not("archived_at", "is", null);
+  if (error) throw new Error(error.message);
+  return (rows ?? [])
+    .map(r => r.id as unknown)
+    .filter((id): id is number => Number.isSafeInteger(id));
+}
+
+/**
+ * A PostgREST `or` filter keeping rows that belong to no project or to a live
+ * one, for a child table with a nullable `project_id` (materials, estimates).
+ * Null when nothing is archived, so callers skip the filter entirely. For a
+ * NOT NULL `project_id`, use `.not("project_id", "in", archivedIdList(ids))`
+ * instead — `not.in` alone drops null rows, which is why this one ORs them in.
+ */
+export function liveProjectFilter(archivedIds: number[]): string | null {
+  return archivedIds.length
+    ? `project_id.is.null,project_id.not.in.${archivedIdList(archivedIds)}`
+    : null;
+}
+
+/** `(1,2,3)` — the list operand PostgREST's `in` operator takes. */
+export function archivedIdList(archivedIds: number[]): string {
+  return `(${archivedIds.join(",")})`;
+}
+
 export async function getProjectsStats() {
   // The dashboard counts the live book of business; archived jobs are out.
   const { data: rows, error } = await data

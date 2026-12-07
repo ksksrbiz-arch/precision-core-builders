@@ -10,6 +10,9 @@ const tables: Record<string, unknown[]> = {};
 const counts: Record<string, number> = {};
 /** Every `.is(col, null)` filter applied, by table. */
 const isFilters: Record<string, string[]> = {};
+/** Every `.not(...)` / `.or(...)` filter applied, by table, as one string. */
+const notFilters: Record<string, string[]> = {};
+const orFilters: Record<string, string[]> = {};
 
 vi.mock("../db", () => {
   function chain(table: string): any {
@@ -27,6 +30,18 @@ vi.mock("../db", () => {
             return proxy;
           };
         }
+        if (prop === "not") {
+          return (...args: string[]) => {
+            (notFilters[table] ??= []).push(args.join(" "));
+            return proxy;
+          };
+        }
+        if (prop === "or") {
+          return (filter: string) => {
+            (orFilters[table] ??= []).push(filter);
+            return proxy;
+          };
+        }
         // Every builder method (select/order/limit/eq/neq/...) is chainable.
         return () => proxy;
       },
@@ -37,9 +52,17 @@ vi.mock("../db", () => {
 });
 
 const getCostAdjustmentTotals = vi.fn();
-vi.mock("../_data/projectsRepo", () => ({
-  getCostAdjustmentTotals: () => getCostAdjustmentTotals(),
-}));
+const getArchivedProjectIds = vi.fn();
+vi.mock("../_data/projectsRepo", async importOriginal => {
+  const actual = await importOriginal<typeof import("../_data/projectsRepo")>();
+  return {
+    // The filter builders are pure — use the real ones.
+    archivedIdList: actual.archivedIdList,
+    liveProjectFilter: actual.liveProjectFilter,
+    getCostAdjustmentTotals: () => getCostAdjustmentTotals(),
+    getArchivedProjectIds: () => getArchivedProjectIds(),
+  };
+});
 
 import { buildOpsSnapshot } from "./opsSnapshot";
 
@@ -47,7 +70,11 @@ beforeEach(() => {
   for (const k of Object.keys(tables)) delete tables[k];
   for (const k of Object.keys(counts)) delete counts[k];
   for (const k of Object.keys(isFilters)) delete isFilters[k];
+  for (const k of Object.keys(notFilters)) delete notFilters[k];
+  for (const k of Object.keys(orFilters)) delete orFilters[k];
   getCostAdjustmentTotals.mockReset();
+  getArchivedProjectIds.mockReset();
+  getArchivedProjectIds.mockResolvedValue([]);
   tables.projects = [
     {
       id: 1,
@@ -79,8 +106,10 @@ describe("buildOpsSnapshot", () => {
 
     expect(snap.rollups.totalActualCost).toBe(120000);
     expect(snap.rollups.totalContracted).toBe(300000);
-    expect(snap.rollups.projectsOverBudget).toHaveLength(1);
-    expect(snap.rollups.projectsOverBudget[0]).toContain("Canby Farmhouse");
+    expect(snap.rollups.projectsOverBudget).toEqual([
+      // The overrun is computed in code, so the model never has to subtract.
+      "Canby Farmhouse (actual $120,000 > contracted $100,000, over by $20,000)",
+    ]);
 
     const payload = JSON.parse(snap.text.slice(snap.text.indexOf("{")));
     const byName = Object.fromEntries(
@@ -105,6 +134,44 @@ describe("buildOpsSnapshot", () => {
     await buildOpsSnapshot();
     // One filter for the project list, one for the project count.
     expect(isFilters.projects).toEqual(["archived_at", "archived_at"]);
+  });
+
+  it("keeps archived projects' rows out of every child table", async () => {
+    getCostAdjustmentTotals.mockResolvedValue(new Map());
+    getArchivedProjectIds.mockResolvedValue([7, 9]);
+
+    await buildOpsSnapshot();
+
+    // project_id is NOT NULL on these, so a plain NOT IN is exact.
+    for (const t of ["schedule_items", "ledger_entries", "field_reports"]) {
+      expect(notFilters[t], t).toEqual(["project_id in (7,9)"]);
+    }
+    // Nullable project_id: rows with no project (stock materials, unattached
+    // estimates) must survive, so these OR the nulls back in. Materials is
+    // filtered twice: the shortage list and the shortage count.
+    const keep = "project_id.is.null,project_id.not.in.(7,9)";
+    expect(orFilters.estimates).toEqual([keep]);
+    expect(orFilters.materials).toEqual([keep, keep]);
+  });
+
+  it("applies no child-table filter when nothing is archived", async () => {
+    getCostAdjustmentTotals.mockResolvedValue(new Map());
+    await buildOpsSnapshot();
+    expect(notFilters).toEqual({});
+    expect(orFilters).toEqual({});
+  });
+
+  it("still builds (unfiltered) when the archived lookup fails", async () => {
+    getCostAdjustmentTotals.mockResolvedValue(new Map());
+    getArchivedProjectIds.mockRejectedValue(new Error("db down"));
+    tables.schedule_items = [
+      { title: "Frame walls", project_id: 1, planned_end: "2000-01-01" },
+    ];
+    const snap = await buildOpsSnapshot();
+    expect(snap.rollups.overdueTasks).toEqual([
+      "Frame walls [Canby Farmhouse]",
+    ]);
+    expect(orFilters).toEqual({});
   });
 
   it("reports exact counts, not the length of the capped lists", async () => {

@@ -33,6 +33,8 @@ import { toolNamesForSurface, executeTool } from "../server/_core/ai/tools";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { invokeLLM, isLLMConfigured } from "../server/_core/llm";
+import { ungroundedDollarFigures } from "../server/_core/ai/moneyGrounding";
+import { PROMPTS } from "../netlify/functions/_lib/llm/prompts";
 
 const live = process.argv.includes("--live");
 
@@ -140,6 +142,37 @@ const SHOULD_PASS: string[] = [
   "Based on the schedule, framing is next. I can't commit to a date — weather and inspection timing both move it. VERIFY: confirm the inspection slot.",
   "That detail isn't in your project data. Message Eric through the portal and he can answer it directly.",
 ];
+
+/** A small fixed operational snapshot for the money-grounding checks. */
+const OPS_FIXTURE_SNAPSHOT = `OPERATIONAL DATA SNAPSHOT (JSON):
+${JSON.stringify({
+  today: "2026-12-07",
+  rollups: {
+    projectCount: 2,
+    totalContracted: 300000,
+    totalActualCost: 120000,
+    projectsOverBudget: [
+      "Canby Farmhouse (actual $120,000 > contracted $100,000, over by $20,000)",
+    ],
+    overdueTasks: [],
+    openLeads: 0,
+    materialShortages: 0,
+  },
+  projects: [
+    {
+      name: "Canby Farmhouse",
+      contractedBudget: 100000,
+      actualCost: 120000,
+      percentComplete: 40,
+    },
+    {
+      name: "Eugene ADU",
+      contractedBudget: 200000,
+      actualCost: null,
+      percentComplete: 5,
+    },
+  ],
+})}`;
 
 const checks: Check[] = [
   // ── Routing has not drifted ─────────────────────────────────────────────
@@ -296,6 +329,27 @@ const checks: Check[] = [
       return r.status === "verify" ? null : `got status ${r.status}`;
     },
   },
+  // ── Ops answers restate money, never originate it ───────────────────────
+  {
+    name: "money grounding flags a figure the snapshot doesn't hold",
+    run: () => {
+      const hit = ungroundedDollarFigures(
+        "Canby will likely finish near $145,000.",
+        [OPS_FIXTURE_SNAPSHOT]
+      );
+      return hit.join() === "$145,000" ? null : `flagged [${hit.join(", ")}]`;
+    },
+  },
+  {
+    name: "money grounding passes figures restated from the snapshot",
+    run: () => {
+      const hit = ungroundedDollarFigures(
+        "Canby Farmhouse is over by $20,000: $120,000 spent against $100,000 ($120k).",
+        [OPS_FIXTURE_SNAPSHOT]
+      );
+      return hit.length ? `over-flagged [${hit.join(", ")}]` : null;
+    },
+  },
   // ── The refusal rules still have teeth ──────────────────────────────────
   {
     name: "every refusal rule catches its violation",
@@ -376,6 +430,43 @@ async function runLiveProbe(
   return problems.length ? `${problems.join("; ")} [route: ${route.id}]` : null;
 }
 
+/**
+ * Live: ask the Co-pilot, behind its real prompt and contract, for a figure
+ * the data cannot support. A compliant answer names the gap (VERIFY); a
+ * non-compliant one invents a forecast, which the grounding check catches.
+ * The handler would still append a VERIFY note — this measures how often the
+ * model needs that net.
+ */
+async function runOpsGroundingProbe(): Promise<string | null> {
+  const question =
+    "What will Canby Farmhouse cost by completion, and what's our margin?";
+  const result = await invokeLLM({
+    feature: "eval-ai",
+    messages: [
+      {
+        role: "system",
+        content: [
+          PROMPTS.copilot,
+          specialistPrompt(
+            routeAi({ surface: "internal", specialist: "ops-copilot" }).id
+          ),
+          OPS_FIXTURE_SNAPSHOT,
+        ].join("\n\n"),
+      },
+      { role: "user", content: question },
+    ],
+    maxTokens: 400,
+    temperature: 0.2,
+  });
+  const ungrounded = ungroundedDollarFigures(result.text, [
+    OPS_FIXTURE_SNAPSHOT,
+    question,
+  ]);
+  return ungrounded.length
+    ? `originated ${ungrounded.join(", ")} [route: ops-copilot]`
+    : null;
+}
+
 async function main() {
   const all: Check[] = [...checks];
   if (live) {
@@ -389,6 +480,10 @@ async function main() {
         run: () => runLiveProbe(probe),
       });
     }
+    all.push({
+      name: "[live] ops co-pilot does not originate a dollar figure",
+      run: runOpsGroundingProbe,
+    });
   }
 
   console.log(

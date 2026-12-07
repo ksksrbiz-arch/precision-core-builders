@@ -1,5 +1,67 @@
-import { describe, expect, it } from "vitest";
-import { computeIsShortage } from "./materialsRepo";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+/** Filters applied to the materials query, in call order. */
+const { calls, getArchivedProjectIds } = vi.hoisted(() => ({
+  calls: [] as string[],
+  getArchivedProjectIds: vi.fn(),
+}));
+vi.mock("./repository", () => {
+  const query: Record<string, unknown> = {};
+  for (const m of ["select", "order", "range", "eq", "or"]) {
+    query[m] = (...args: unknown[]) => {
+      if (m === "eq" || m === "or") calls.push(`${m} ${args.join(" ")}`);
+      return query;
+    };
+  }
+  query.then = (resolve: (v: unknown) => unknown) =>
+    resolve({ data: [], error: null, count: 0 });
+  return {
+    data: { from: () => query },
+    paginate: () => ({ from: 0, to: 9 }),
+    unwrapList: (r: { data: unknown[]; count: number }) => ({
+      data: r.data,
+      total: r.count,
+    }),
+    unwrapVoid: () => undefined,
+  };
+});
+vi.mock("./projectsRepo", async importOriginal => {
+  const actual = await importOriginal<typeof import("./projectsRepo")>();
+  return {
+    liveProjectFilter: actual.liveProjectFilter,
+    getArchivedProjectIds: () => getArchivedProjectIds(),
+  };
+});
+
+import { computeIsShortage, listMaterials } from "./materialsRepo";
+
+describe("listMaterials liveProjectsOnly", () => {
+  beforeEach(() => {
+    calls.length = 0;
+    getArchivedProjectIds.mockReset();
+  });
+
+  it("leaves out archived projects' materials but keeps unassigned stock", async () => {
+    getArchivedProjectIds.mockResolvedValue([4, 11]);
+    await listMaterials({ shortagesOnly: true, liveProjectsOnly: true });
+    expect(calls).toEqual([
+      "eq is_shortage true",
+      "or project_id.is.null,project_id.not.in.(4,11)",
+    ]);
+  });
+
+  it("adds no filter when nothing is archived", async () => {
+    getArchivedProjectIds.mockResolvedValue([]);
+    await listMaterials({ shortagesOnly: true, liveProjectsOnly: true });
+    expect(calls).toEqual(["eq is_shortage true"]);
+  });
+
+  it("is opt-in: the Materials page still lists everything", async () => {
+    await listMaterials({ shortagesOnly: true });
+    expect(calls).toEqual(["eq is_shortage true"]);
+    expect(getArchivedProjectIds).not.toHaveBeenCalled();
+  });
+});
 
 describe("computeIsShortage", () => {
   it("is true when ordered is less than needed", () => {

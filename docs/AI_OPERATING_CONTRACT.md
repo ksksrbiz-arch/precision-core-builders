@@ -152,6 +152,16 @@ complete a gate.
 Input validation is **not** output validation. `validateEstimate()` and
 `reasoningViolations()` in the estimator are the pattern to follow.
 
+Free-text answers over operational data (the Ops Co-pilot and the Daily
+Briefing) are checked by `ungroundedDollarFigures()`
+(`server/_core/ai/moneyGrounding.ts`): every dollar figure in the answer must
+match a number in the snapshot, a tool result, or the user's own message, to
+the precision it is written at. Prior assistant turns are not a source. A
+figure that fails is named in an appended `VERIFY` note and returned as
+`validation.ungroundedFigures`; the answer is kept, because the surface is
+internal and the rest may be sound. Arithmetic the model would otherwise do
+(an overrun, a total) is precomputed in the snapshot instead.
+
 ## 9. Observability
 
 Record route/specialist, coarse provider path, whether tools or retrieval ran,

@@ -15,6 +15,7 @@
  * behaviour never regresses.
  */
 import { Readable } from "node:stream";
+import { z } from "zod";
 import { stream } from "@netlify/functions";
 import type {
   Handler,
@@ -35,10 +36,28 @@ import { PROMPTS, isLLMConfigError } from "./_lib/llm/prompts";
 import { routeAi } from "../../server/_core/ai/router";
 import { specialistPrompt } from "../../server/_core/ai/specialists";
 import { toolsForSurface, toolExecutorFor } from "../../server/_core/ai/tools";
+import {
+  ungroundedDollarFigures,
+  withMoneyVerify,
+} from "../../server/_core/ai/moneyGrounding";
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
 const RATE_LIMIT = { maxRequests: 20, windowMs: 60_000 };
+
+/**
+ * Input budget (AI Operating Contract §6): the last few turns, each capped, so
+ * a pasted document can't inflate every call's token cost. Same limits as the
+ * public chat. A message that isn't `{ role, content: string }` is dropped,
+ * not forwarded — a non-string `content` used to reach the provider and fail
+ * the whole request with a 500.
+ */
+const MAX_MESSAGES = 12;
+const MAX_CONTENT_CHARS = 4000;
+const messageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string(),
+});
 
 /**
  * Streaming is DISABLED: Netlify's `stream()` wrapper produces a corrupted
@@ -48,7 +67,10 @@ const RATE_LIMIT = { maxRequests: 20, windowMs: 60_000 };
  * streaming is validated end-to-end on a deploy preview, `serveInner` always
  * returns the classic buffered JSON, which the frontend `useStreamingChat`
  * consumes via its buffered fallback. Flip this back to a runtime check once
- * streaming is proven to work on a preview.
+ * streaming is proven to work on a preview — and only once the streamed path
+ * applies the same money-grounding check as `buffered()`: tokens already sent
+ * can't be validated, so a streamed answer must at least end with the VERIFY
+ * note when it names a figure the data doesn't hold.
  */
 const STREAMING_RUNTIME = false;
 
@@ -109,10 +131,15 @@ const serveInner = async (event: HandlerEvent): Promise<StreamingResponse> => {
 
   let messages: ChatMessage[];
   try {
-    const body = JSON.parse(event.body ?? "{}") as { messages?: ChatMessage[] };
-    messages = (body.messages ?? [])
-      .filter(m => m.role === "user" || m.role === "assistant")
-      .slice(-12); // keep the last few turns to bound tokens
+    const body = JSON.parse(event.body ?? "{}") as { messages?: unknown };
+    const raw = Array.isArray(body.messages) ? body.messages : [];
+    messages = raw
+      .flatMap((m: unknown) => {
+        const parsed = messageSchema.safeParse(m);
+        return parsed.success ? [parsed.data] : [];
+      })
+      .slice(-MAX_MESSAGES)
+      .map(m => ({ ...m, content: m.content.slice(0, MAX_CONTENT_CHARS) }));
   } catch {
     return errorBody(400, "Invalid JSON body");
   }
@@ -170,11 +197,27 @@ const serveInner = async (event: HandlerEvent): Promise<StreamingResponse> => {
         tools: toolsForSurface("internal"),
         execute: toolExecutorFor("internal"),
       });
+      // Output validation (contract §8): every dollar figure must trace to the
+      // snapshot, a tool result, or something Eric typed. Prior assistant
+      // turns don't count — they arrive from the client and were the model's
+      // own words. Ungrounded figures are named in a VERIFY note, not hidden.
+      const ungrounded = ungroundedDollarFigures(result.text, [
+        snapshotText,
+        ...result.toolTrace.map(t => JSON.stringify(t.result ?? null)),
+        ...messages.filter(m => m.role === "user").map(m => m.content),
+      ]);
+      if (ungrounded.length) {
+        console.warn(
+          "[ai-copilot] ungrounded dollar figures:",
+          ungrounded.join(", ")
+        );
+      }
       return {
         statusCode: 200,
         headers: jsonHeaders,
         body: JSON.stringify({
-          text: result.text,
+          text: withMoneyVerify(result.text, ungrounded),
+          validation: { ungroundedFigures: ungrounded },
           model: result.model,
           provider: result.provider,
           route: route.id,

@@ -23,7 +23,9 @@ this is the procedure.
 4. **Add tools** in `server/_core/ai/tools.ts` only if the model needs data it
    cannot be given up front. Declare `surfaces` narrowly.
 5. **Validate the output** before it reaches a user or the database. Input
-   validation is not output validation.
+   validation is not output validation. Free text that may mention money goes
+   through `ungroundedDollarFigures()` (`server/_core/ai/moneyGrounding.ts`)
+   against the data the model was given.
 6. **Define the budget**: max input, max history, max output tokens, max tool
    rounds, timeout behaviour.
 

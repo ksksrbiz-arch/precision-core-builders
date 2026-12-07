@@ -6,6 +6,7 @@
  * materialsRouter — this is a structural refactor, not a behaviour change.
  */
 import { data, paginate, unwrapList, unwrapVoid } from "./repository";
+import { getArchivedProjectIds, liveProjectFilter } from "./projectsRepo";
 
 /**
  * A material is "short" when more is needed than has been ordered. We persist
@@ -26,6 +27,12 @@ export function computeIsShortage(
 export async function listMaterials(params: {
   projectId?: number;
   shortagesOnly?: boolean;
+  /**
+   * Leave out materials on archived projects (stock materials with no project
+   * stay). The Command Center's Shortages tile counts the live book only; the
+   * Materials page keeps the full list, so this is opt-in.
+   */
+  liveProjectsOnly?: boolean;
   page?: number;
   pageSize?: number;
 }) {
@@ -37,6 +44,10 @@ export async function listMaterials(params: {
     .range(from, to);
   if (params.projectId) q = q.eq("project_id", params.projectId);
   if (params.shortagesOnly) q = q.eq("is_shortage", true);
+  if (params.liveProjectsOnly) {
+    const filter = liveProjectFilter(await getArchivedProjectIds());
+    if (filter) q = q.or(filter);
+  }
   return unwrapList(await q);
 }
 
