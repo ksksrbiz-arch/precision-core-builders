@@ -178,7 +178,10 @@ export const ESTIMATING_BASIS: EstimatingBasis = {
 };
 
 /** Look up a project type by id. Returns undefined for unknown ids. */
-export function findProjectType(id: string): ProjectTypeBasis | undefined {
+export function findProjectType(
+  id: string,
+  basis: EstimatingBasis = ESTIMATING_BASIS
+): ProjectTypeBasis | undefined {
   const key = id.trim().toLowerCase();
-  return ESTIMATING_BASIS.projectTypes.find(p => p.id.toLowerCase() === key);
+  return basis.projectTypes.find(p => p.id.toLowerCase() === key);
 }
