@@ -17,6 +17,10 @@ import { db } from "../../server/db";
 import { PROMPTS } from "./_lib/llm/prompts";
 import { routeAi } from "../../server/_core/ai/router";
 import { specialistPrompt } from "../../server/_core/ai/specialists";
+import {
+  ungroundedDollarFigures,
+  withMoneyVerify,
+} from "../../server/_core/ai/moneyGrounding";
 
 // The briefing always does the same job, so the specialist is pinned instead
 // of routed from prose.
@@ -103,7 +107,18 @@ export const handler = schedule("0 13 * * *", async () => {
       maxTokens: 600,
       temperature: 0.3,
     });
-    briefing = result.text.trim();
+    // Output validation (contract §8). The briefing goes out by email and SMS
+    // with nobody reviewing it first, so a dollar figure the snapshot doesn't
+    // hold is named in a VERIFY note rather than delivered as fact.
+    const text = result.text.trim();
+    const ungrounded = ungroundedDollarFigures(text, [snapshot.text]);
+    if (ungrounded.length) {
+      console.warn(
+        "[daily-briefing] ungrounded dollar figures:",
+        ungrounded.join(", ")
+      );
+    }
+    briefing = withMoneyVerify(text, ungrounded);
   } catch (err) {
     console.error("[daily-briefing] LLM failed:", err);
     return { statusCode: 200 };

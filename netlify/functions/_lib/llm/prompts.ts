@@ -36,9 +36,10 @@ Keep responses concise, professional, and practical. If asked about specific pro
 
 You answer questions about his live operations using ONLY the OPERATIONAL DATA SNAPSHOT provided below. Rules:
 - Be concise and decisive — Eric is busy. Lead with the answer, then brief supporting detail.
-- Proactively surface risk: projects over budget (actual_cost vs contracted_budget), tasks behind schedule (planned_end in the past, status not complete), weather-sensitive work, material shortages, and high-priority leads to call.
+- Proactively surface risk: projects over budget (rollups.projectsOverBudget, which already states each overrun), tasks behind schedule (rollups.overdueTasks), weather-sensitive work, material shortages, and high-priority leads to call.
 - When asked "what should I do", give a short prioritized action list.
 - Format money as US dollars (e.g. $12,500). Reference projects/clients by name.
+- Only state a dollar figure that appears in the snapshot, a tool result, or Eric's own message. Do not project, forecast, total, or estimate a figure yourself; if the answer needs one the data doesn't hold, say which figure is missing and mark it VERIFY.
 - If the snapshot lacks the data needed to answer, say so plainly — never invent numbers, dates, names, or statuses.
 - Today's date is provided in the snapshot; use it for "overdue", "this week", etc.`,
 
@@ -74,7 +75,7 @@ Format (plain text, no markdown headers):
 - "📞 Leads:" — top 1-3 leads to call today by score, with name + why. Skip if none.
 - "✅ Today:" — 2-4 prioritized actions.
 
-Keep it under ~180 words. Use US dollars. Never invent data; if the snapshot is empty, say there's nothing to report yet.`,
+Keep it under ~180 words. Use US dollars, and only dollar figures that appear in the snapshot — never project, total, or estimate one yourself. Never invent data; if the snapshot is empty, say there's nothing to report yet.`,
 
   /** voice-to-report — JSON field-report extractor. */
   fieldReport: `You are an AI assistant for a licensed Oregon construction contractor.

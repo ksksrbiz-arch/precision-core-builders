@@ -5,7 +5,12 @@
  * avoid leaking unnecessary PII.
  */
 import { db } from "../db";
-import { getCostAdjustmentTotals } from "../_data/projectsRepo";
+import {
+  archivedIdList,
+  getArchivedProjectIds,
+  getCostAdjustmentTotals,
+  liveProjectFilter,
+} from "../_data/projectsRepo";
 import { businessToday } from "../../shared/businessDate";
 
 type Row = Record<string, unknown>;
@@ -68,6 +73,9 @@ const num = (v: unknown): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
+/** Whole US dollars, always en-US grouped regardless of the server locale. */
+const usd = (n: number): string => `$${Math.round(n).toLocaleString("en-US")}`;
+
 const shortDate = (v: unknown): string | null => {
   if (!v) return null;
   const d = new Date(v as string);
@@ -98,6 +106,25 @@ export async function buildOpsSnapshot(): Promise<OpsSnapshot> {
 
   const todayIso = businessToday();
 
+  // Archived jobs are out of the live book everywhere, not just in the
+  // project list: their overdue tasks, shortages, estimates, ledger lines and
+  // field reports used to reach the Co-pilot (as tasks on project "?") and
+  // inflate the overdue and shortage counts. On failure nothing is excluded —
+  // a slightly noisy snapshot beats an empty one.
+  const archivedIds = await getArchivedProjectIds().catch(() => [] as number[]);
+  const unassignedOrLive = liveProjectFilter(archivedIds);
+  // Apply the filter only when something is archived. `live` is for tables
+  // whose project_id is NOT NULL; `liveOrUnassigned` keeps rows with no
+  // project (stock materials, estimates not yet tied to a job).
+  const live = <Q extends { not(col: string, op: string, v: string): Q }>(
+    q: Q
+  ): Q =>
+    archivedIds.length
+      ? q.not("project_id", "in", archivedIdList(archivedIds))
+      : q;
+  const liveOrUnassigned = <Q extends { or(filter: string): Q }>(q: Q): Q =>
+    unassignedOrLive ? q.or(unassignedOrLive) : q;
+
   const [
     projects,
     estimates,
@@ -125,28 +152,34 @@ export async function buildOpsSnapshot(): Promise<OpsSnapshot> {
         .limit(40)
     ),
     safeSelect(() =>
-      db
-        .from("estimates")
-        .select(
-          "id,project_id,project_type,estimated_low,estimated_mid,estimated_high,sent_to_client,approved_by_client,created_at"
-        )
+      liveOrUnassigned(
+        db
+          .from("estimates")
+          .select(
+            "id,project_id,project_type,estimated_low,estimated_mid,estimated_high,sent_to_client,approved_by_client,created_at"
+          )
+      )
         .order("created_at", { ascending: false })
         .limit(15)
     ),
     safeSelect(() =>
-      db
-        .from("schedule_items")
-        .select(
-          "id,project_id,title,task_type,status,weather_sensitive,is_outdoor,planned_start,planned_end"
-        )
+      live(
+        db
+          .from("schedule_items")
+          .select(
+            "id,project_id,title,task_type,status,weather_sensitive,is_outdoor,planned_start,planned_end"
+          )
+      )
         .neq("status", "complete")
         .order("planned_start", { ascending: true })
         .limit(50)
     ),
     safeSelect(() =>
-      db
-        .from("ledger_entries")
-        .select("id,project_id,entry_type,title,amount_delta,created_at")
+      live(
+        db
+          .from("ledger_entries")
+          .select("id,project_id,entry_type,title,amount_delta,created_at")
+      )
         .order("created_at", { ascending: false })
         .limit(20)
     ),
@@ -160,20 +193,24 @@ export async function buildOpsSnapshot(): Promise<OpsSnapshot> {
         .limit(20)
     ),
     safeSelect(() =>
-      db
-        .from("materials")
-        .select(
-          "id,project_id,name,category,quantity_needed,quantity_received,vendor_name,expected_delivery"
-        )
+      liveOrUnassigned(
+        db
+          .from("materials")
+          .select(
+            "id,project_id,name,category,quantity_needed,quantity_received,vendor_name,expected_delivery"
+          )
+      )
         .eq("is_shortage", true)
         .limit(25)
     ),
     safeSelect(() =>
-      db
-        .from("field_reports")
-        .select(
-          "id,project_id,report_date,summary,issues_flagged,published_to_client"
-        )
+      live(
+        db
+          .from("field_reports")
+          .select(
+            "id,project_id,report_date,summary,issues_flagged,published_to_client"
+          )
+      )
         .order("report_date", { ascending: false })
         .limit(10)
     ),
@@ -193,10 +230,9 @@ export async function buildOpsSnapshot(): Promise<OpsSnapshot> {
       db.from("pcb_leads").select("id", { count: "exact", head: true })
     ),
     safeCount(() =>
-      db
-        .from("materials")
-        .select("id", { count: "exact", head: true })
-        .eq("is_shortage", true)
+      liveOrUnassigned(
+        db.from("materials").select("id", { count: "exact", head: true })
+      ).eq("is_shortage", true)
     ),
   ]);
 
@@ -214,8 +250,10 @@ export async function buildOpsSnapshot(): Promise<OpsSnapshot> {
     totalContracted += contracted;
     totalActual += actual;
     if (contracted > 0 && actual > contracted) {
+      // The overrun is computed here so the model restates it rather than
+      // doing the subtraction itself (money grounding flags model arithmetic).
       overBudget.push(
-        `${p.name} (actual $${Math.round(actual).toLocaleString()} > contracted $${Math.round(contracted).toLocaleString()})`
+        `${p.name} (actual ${usd(actual)} > contracted ${usd(contracted)}, over by ${usd(actual - contracted)})`
       );
     }
   }

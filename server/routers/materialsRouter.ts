@@ -79,6 +79,7 @@ export const materialsRouter = router({
       z.object({
         projectId: z.number().int().positive().optional(),
         shortagesOnly: z.boolean().optional(),
+        liveProjectsOnly: z.boolean().optional(),
         page: z.number().int().positive().optional(),
         pageSize: z.number().int().min(1).max(100).optional(),
       })

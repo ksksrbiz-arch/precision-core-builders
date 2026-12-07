@@ -679,7 +679,9 @@ export default function CommandCenter() {
     isError: shortagesError,
     refetch: refetchShortages,
   } = trpc.materials.list.useQuery(
-    { shortagesOnly: true, pageSize: 10 },
+    // Live book only, like every other tile: an archived job's leftover
+    // shortages aren't something to act on.
+    { shortagesOnly: true, liveProjectsOnly: true, pageSize: 10 },
     { enabled: authReady }
   );
   const {
