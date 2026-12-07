@@ -8,10 +8,11 @@
  *  - Event dispatch: invoice.paid / checkout.session.completed /
  *    invoice.payment_failed / unknown
  *  - Database insertion via Supabase service role
+ *  - Insert-gated idempotency, ledger rollback on failure, refund deltas
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
-import { verifyStripeSignature } from "../stripe-webhook";
+import { refundDeltaCents, verifyStripeSignature } from "../stripe-webhook";
 
 const WEBHOOK_SECRET = "whsec_test_abc123";
 
@@ -280,21 +281,42 @@ describe("stripe-webhook handler", () => {
   });
 });
 
-describe("charge.refunded", () => {
-  const billingInsert = vi.fn(() => Promise.resolve({ error: null }));
-  const ledgerInsert = vi.fn(() => Promise.resolve({ error: null }));
-  const limitMock = vi.fn(() => Promise.resolve({ data: [], error: null }));
+/**
+ * Per-table Supabase mock: billing_events / ledger_entries inserts are
+ * separate spies, and select/delete chains are stubbed for the refund
+ * project lookup and the ledger-failure rollback.
+ */
+const billingInsert = vi.fn((_row: unknown) =>
+  Promise.resolve({ error: null as null | { code: string } })
+);
+const ledgerInsert = vi.fn((_row: unknown) =>
+  Promise.resolve({ error: null as null | { code: string } })
+);
+const limitMock = vi.fn(() =>
+  Promise.resolve({ data: [] as unknown[], error: null })
+);
+const deleteEq = vi.fn((_col: string, _val: unknown) =>
+  Promise.resolve({ error: null })
+);
 
+function useTableMocks() {
   beforeEach(() => {
     vi.stubEnv("STRIPE_WEBHOOK_SECRET", WEBHOOK_SECRET);
     vi.stubEnv("SUPABASE_URL", "https://example.supabase.co");
     vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "service-role-key");
-    billingInsert.mockClear();
-    ledgerInsert.mockClear();
-    limitMock.mockClear();
+    billingInsert.mockReset();
+    billingInsert.mockImplementation(() => Promise.resolve({ error: null }));
+    ledgerInsert.mockReset();
+    ledgerInsert.mockImplementation(() => Promise.resolve({ error: null }));
+    limitMock.mockReset();
+    limitMock.mockImplementation(() =>
+      Promise.resolve({ data: [], error: null })
+    );
+    deleteEq.mockClear();
     fromMock.mockImplementation(((table: string) => ({
       insert: table === "ledger_entries" ? ledgerInsert : billingInsert,
       select: () => ({ eq: () => ({ limit: limitMock }) }),
+      delete: () => ({ eq: deleteEq }),
     })) as any);
   });
 
@@ -302,8 +324,145 @@ describe("charge.refunded", () => {
     vi.unstubAllEnvs();
     fromMock.mockImplementation(defaultFromImpl);
   });
+}
 
-  function refundEvent(overrides: Record<string, unknown> = {}) {
+function paidInvoiceEvent(id = "evt_paid_42") {
+  const body = JSON.stringify({
+    id,
+    type: "invoice.paid",
+    data: {
+      object: {
+        id: "in_42",
+        amount_paid: 125000,
+        currency: "usd",
+        number: "INV-042",
+        metadata: { project_id: "42" },
+      },
+    },
+  });
+  return { body, sig: signPayload(body) };
+}
+
+describe("payment reconciliation and idempotency", () => {
+  useTableMocks();
+
+  it("posts the payment to the project ledger", async () => {
+    const handler = await loadHandler();
+    const { body, sig } = paidInvoiceEvent();
+    const res = await handler(
+      mockEvent({ body, signature: sig }) as any,
+      {} as any
+    );
+    expect(res!.statusCode).toBe(200);
+    expect(ledgerInsert).toHaveBeenCalledTimes(1);
+    expect(ledgerInsert.mock.calls[0]![0]).toMatchObject({
+      project_id: 42,
+      amount_delta: "1250.00",
+    });
+  });
+
+  it("skips the ledger on a redelivered event (unique violation)", async () => {
+    billingInsert.mockResolvedValueOnce({ error: { code: "23505" } });
+    const handler = await loadHandler();
+    const { body, sig } = paidInvoiceEvent();
+    const res = await handler(
+      mockEvent({ body, signature: sig }) as any,
+      {} as any
+    );
+    expect(res!.statusCode).toBe(200);
+    expect(ledgerInsert).not.toHaveBeenCalled();
+  });
+
+  it("returns 500 so Stripe retries when billing_events cannot be written", async () => {
+    billingInsert.mockResolvedValueOnce({ error: { code: "08006" } });
+    const handler = await loadHandler();
+    const { body, sig } = paidInvoiceEvent();
+    const res = await handler(
+      mockEvent({ body, signature: sig }) as any,
+      {} as any
+    );
+    expect(res!.statusCode).toBe(500);
+    expect(ledgerInsert).not.toHaveBeenCalled();
+  });
+
+  it("rolls back the billing row and returns 500 when the ledger write fails", async () => {
+    ledgerInsert.mockResolvedValueOnce({ error: { code: "08006" } });
+    const handler = await loadHandler();
+    const { body, sig } = paidInvoiceEvent("evt_ledger_fail");
+    const res = await handler(
+      mockEvent({ body, signature: sig }) as any,
+      {} as any
+    );
+    // Without the rollback the retry would look like a duplicate and the
+    // payment would never reach the ledger.
+    expect(res!.statusCode).toBe(500);
+    expect(deleteEq).toHaveBeenCalledWith("stripe_event_id", "evt_ledger_fail");
+  });
+
+  it("records an event for an unknown project unlinked, without a ledger post", async () => {
+    billingInsert.mockResolvedValueOnce({ error: { code: "23503" } });
+    const handler = await loadHandler();
+    const { body, sig } = paidInvoiceEvent();
+    const res = await handler(
+      mockEvent({ body, signature: sig }) as any,
+      {} as any
+    );
+    expect(res!.statusCode).toBe(200);
+    expect(billingInsert).toHaveBeenCalledTimes(2);
+    expect(billingInsert.mock.calls[1]![0]).toMatchObject({ project_id: null });
+    expect(ledgerInsert).not.toHaveBeenCalled();
+  });
+
+  it("rejects a signed event with no event id", async () => {
+    const handler = await loadHandler();
+    const body = JSON.stringify({
+      type: "invoice.paid",
+      data: { object: { id: "in_x", amount_paid: 1 } },
+    });
+    const res = await handler(
+      mockEvent({ body, signature: signPayload(body) }) as any,
+      {} as any
+    );
+    expect(res!.statusCode).toBe(400);
+    expect(billingInsert).not.toHaveBeenCalled();
+  });
+});
+
+describe("refundDeltaCents", () => {
+  it("uses previous_attributes for the exact delta", () => {
+    // Second partial refund: $250 then $100 → cumulative 35000, was 25000.
+    expect(
+      refundDeltaCents({ amount_refunded: 35000 }, { amount_refunded: 25000 })
+    ).toBe(10000);
+  });
+
+  it("falls back to the newest refund object (pre-2022-11-15 API)", () => {
+    expect(
+      refundDeltaCents(
+        { amount_refunded: 35000, refunds: { data: [{ amount: 10000 }] } },
+        undefined
+      )
+    ).toBe(10000);
+  });
+
+  it("falls back to the cumulative amount as a last resort", () => {
+    expect(refundDeltaCents({ amount_refunded: 25000 }, undefined)).toBe(25000);
+  });
+
+  it("never returns a negative amount", () => {
+    expect(
+      refundDeltaCents({ amount_refunded: 100 }, { amount_refunded: 500 })
+    ).toBe(0);
+  });
+});
+
+describe("charge.refunded", () => {
+  useTableMocks();
+
+  function refundEvent(
+    overrides: Record<string, unknown> = {},
+    previousAttributes?: Record<string, unknown>
+  ) {
     const body = JSON.stringify({
       id: "evt_ref_1",
       type: "charge.refunded",
@@ -326,6 +485,9 @@ describe("charge.refunded", () => {
           },
           ...overrides,
         },
+        ...(previousAttributes
+          ? { previous_attributes: previousAttributes }
+          : {}),
       },
     });
     return { body, sig: signPayload(body) };
@@ -353,8 +515,20 @@ describe("charge.refunded", () => {
     expect(ledger.title).toBe("Refund issued");
   });
 
+  it("reverses only the new amount on a second partial refund (current API: no refunds list)", async () => {
+    const handler = await loadHandler();
+    const { body, sig } = refundEvent(
+      { amount_refunded: 35000, refunds: undefined },
+      { amount_refunded: 25000 }
+    );
+    await handler(mockEvent({ body, signature: sig }) as any, {} as any);
+    expect(ledgerInsert.mock.calls[0]![0]).toMatchObject({
+      amount_delta: "-100.00",
+    });
+  });
+
   it("skips the ledger reversal when the event was already recorded", async () => {
-    limitMock.mockResolvedValueOnce({ data: [{ id: 7 }], error: null });
+    billingInsert.mockResolvedValueOnce({ error: { code: "23505" } });
     const handler = await loadHandler();
     const { body, sig } = refundEvent();
     await handler(mockEvent({ body, signature: sig }) as any, {} as any);
@@ -366,9 +540,10 @@ describe("charge.refunded", () => {
   it("resolves the project from the original invoice payment when charge metadata is empty", async () => {
     // Invoice/payment-link charges carry no project metadata; the project id
     // lives on the billing_events row recorded when the payment landed.
-    limitMock
-      .mockResolvedValueOnce({ data: [{ project_id: 42 }], error: null }) // lookup
-      .mockResolvedValueOnce({ data: [], error: null }); // idempotency
+    limitMock.mockResolvedValueOnce({
+      data: [{ project_id: 42 }],
+      error: null,
+    });
     const handler = await loadHandler();
     const { body, sig } = refundEvent({ metadata: {}, invoice: "in_77" });
     await handler(mockEvent({ body, signature: sig }) as any, {} as any);
@@ -382,9 +557,7 @@ describe("charge.refunded", () => {
   });
 
   it("falls back to the payment intent (payment-link checkout) when there is no invoice", async () => {
-    limitMock
-      .mockResolvedValueOnce({ data: [{ project_id: 9 }], error: null })
-      .mockResolvedValueOnce({ data: [], error: null });
+    limitMock.mockResolvedValueOnce({ data: [{ project_id: 9 }], error: null });
     const handler = await loadHandler();
     const { body, sig } = refundEvent({ metadata: {} });
     await handler(mockEvent({ body, signature: sig }) as any, {} as any);
