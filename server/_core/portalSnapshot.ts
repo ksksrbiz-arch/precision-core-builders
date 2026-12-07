@@ -9,6 +9,7 @@
  *     leads, estimates' internal reasoning, or any other client's data.
  */
 import { db } from "../db";
+import { businessToday } from "../../shared/businessDate";
 
 type Row = Record<string, unknown>;
 
@@ -126,7 +127,7 @@ export async function buildPortalSnapshot(
   ]);
 
   const snapshot = {
-    today: new Date().toISOString().slice(0, 10),
+    today: businessToday(),
     projects: projects.map(p => ({
       name: p.name,
       status: p.status,

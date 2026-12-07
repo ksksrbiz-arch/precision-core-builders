@@ -8,8 +8,7 @@ Loaded when: running builds, tests, migrations, or adding a component.
 
 ```bash
 pnpm dev              # Start dev server (tsx watch, Vite HMR)
-pnpm build            # Production build (vite build + esbuild server)
-pnpm start            # Run production server
+pnpm build            # Sitemap + redirects, vite build, prerender, SW stamp
 
 pnpm check            # TypeScript type checking (tsc --noEmit)
 pnpm format           # Format code with Prettier
@@ -35,11 +34,11 @@ pnpm clean            # Remove dist/, cache, logs
 ### 5.2. Adding a New Feature (End-to-End)
 
 1. **Schema:** Add table(s) to `drizzle/schema.ts`, run `pnpm db:push`
-2. **Server:** Add query helpers to `server/db.ts`
+2. **Server:** Add a repository in `server/_data/<domain>Repo.ts`
 3. **Router:** Add tRPC router in a new file, register in `server/routers.ts`
 4. **Client page:** Create page in `client/src/pages/`, add route in `App.tsx`
 5. **Components:** Use existing shadcn/ui components from `client/src/components/ui/`
-6. **Tests:** Add `*.test.ts` files in `server/` (Vitest, node environment)
+6. **Tests:** Add `*.test.ts(x)` next to the code (Vitest; DOM tests start with `// @vitest-environment jsdom`)
 
 ### 5.3. Adding a shadcn/ui Component
 

@@ -5,22 +5,17 @@
   command = "pnpm install --prod=false && pnpm build"
 
 [build.environment]
-  # Bumped from 20 to 22: whatever pnpm version Netlify actually resolves at
-  # build time (observed once as 10.4.1 despite package.json pinning
-  # 10.34.4, then as 11.21.0 despite this file pinning 10.34.4 — the
-  # PNPM_VERSION override below is evidently not reliably honored, possibly
-  # shadowed by a site-level env var in the Netlify dashboard outside this
-  # repo's control) has required Node >=22.13 for a while now. Pinning Node
-  # itself sidesteps that ambiguity: pnpm 11.21.0 crashed under Node 20 with
-  # `Error [ERR_UNKNOWN_BUILTIN_MODULE]: No such built-in module: node:sqlite`
-  # before it could even install dependencies.
+  # Node 22 matches CI (.github/workflows/*.yml). pnpm itself comes from
+  # package.json's "packageManager" field. Netlify builds were once observed
+  # running pnpm 11.21.0 despite that pin: the cause was `pnpm` listed as a
+  # devDependency, whose node_modules/.bin/pnpm shadowed the pinned binary
+  # inside every `pnpm <script>` call — and pnpm 11 ignores the "pnpm"
+  # overrides block, silently dropping the security patches pinned there.
+  # Never add `pnpm` to devDependencies; change "packageManager" instead.
   NODE_VERSION = "22"
   # Chromium is used only to prerender public marketing pages during builds.
   PLAYWRIGHT_BROWSERS_PATH = "0"
-  # Kept as a hint/pin attempt, but see the note above — verify in the
-  # Netlify dashboard (Site configuration → Environment variables) whether a
-  # PNPM_VERSION set there is overriding this file, and align it with
-  # package.json's "packageManager" field if so.
+  # Keep in step with package.json's "packageManager" field.
   PNPM_VERSION = "10.34.4"
   # ─────────────────────────────────────────────────────────────────────────────
   # AWS Lambda imposes a hard 4 KB limit on total environment-variable payload.

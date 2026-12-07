@@ -6,6 +6,7 @@
  */
 import { db } from "../db";
 import { getCostAdjustmentTotals } from "../_data/projectsRepo";
+import { businessToday } from "../../shared/businessDate";
 
 type Row = Record<string, unknown>;
 
@@ -95,7 +96,7 @@ export async function buildOpsSnapshot(): Promise<OpsSnapshot> {
     };
   }
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = businessToday();
 
   const [
     projects,

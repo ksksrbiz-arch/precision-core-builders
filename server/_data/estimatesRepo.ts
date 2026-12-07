@@ -168,16 +168,34 @@ export async function getClientIdForUser(userId: string) {
   return client;
 }
 
+/**
+ * Columns a client may see. Excludes internal working fields (`ai_reasoning`,
+ * `additional_notes`, `materials`, `location`) that the portal never renders.
+ */
+export const CLIENT_ESTIMATE_COLUMNS =
+  "id,project_id,client_id,project_type,complexity,square_footage," +
+  "estimated_low,estimated_mid,estimated_high," +
+  "labor_cost,materials_cost,permits_cost,contingency," +
+  "sent_to_client,sent_at,approved_by_client,approved_at,expires_at,created_at";
+
+/**
+ * A client's estimates — only those Eric has sent (approved ones were
+ * necessarily sent). Unsent drafts used to come back here and render in the
+ * portal with a "Draft" badge. Mirrors the `estimates_client_select` RLS
+ * policy (migration 0017), which applies the same rule to browser reads.
+ */
 export async function listEstimatesForClient(params: {
   clientId: number;
   projectId?: number;
 }) {
   let q = data
     .from("estimates")
-    .select("*, projects(id,name,status,completion_percent)", {
-      count: "exact",
-    })
+    .select(
+      `${CLIENT_ESTIMATE_COLUMNS}, projects(id,name,status,completion_percent)`,
+      { count: "exact" }
+    )
     .eq("client_id", params.clientId)
+    .or("sent_to_client.eq.true,approved_by_client.eq.true")
     .order("created_at", { ascending: false });
   if (params.projectId) q = q.eq("project_id", params.projectId);
   return unwrapList(await q);

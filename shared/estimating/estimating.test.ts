@@ -293,3 +293,40 @@ describe("findProjectType", () => {
     expect(findProjectType("nope")).toBeUndefined();
   });
 });
+
+describe("derivation percentages", () => {
+  it("prints rates without floating-point artifacts", () => {
+    const basis = mutateBasis(b => {
+      b.permitRate = 0.07; // 0.07 * 100 === 7.000000000000001 in JS
+      b.contingencyRate = 0.035; // 0.035 * 100 === 3.5000000000000004
+    });
+    const priced = basis.projectTypes.find(t => !t.unpriced)!;
+    const result = computeEstimate(
+      { projectType: priced.id, squareFootage: 1000 },
+      basis
+    );
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    const text = result.derivation.join(" ");
+    expect(text).toContain("permits 7%");
+    expect(text).toContain("contingency 3.5%");
+    expect(text).not.toMatch(/\d\.\d{4,}%/);
+  });
+});
+
+describe("computing against a candidate basis", () => {
+  it("uses the candidate's bands, not the shipped basis's", () => {
+    const candidate = mutateBasis(b => {
+      const kitchen = b.projectTypes.find(t => t.id === "kitchen")!;
+      kitchen.band = { low: 10_000, high: 20_000 };
+    });
+    const result = computeEstimate(
+      { projectType: "kitchen", complexity: "medium" },
+      candidate
+    );
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.estimate.estimatedLow).toBe(10_000);
+    expect(result.estimate.estimatedHigh).toBe(20_000);
+  });
+});

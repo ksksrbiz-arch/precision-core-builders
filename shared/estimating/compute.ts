@@ -49,6 +49,13 @@ export type EstimateComputation =
 const round = (n: number): number => Math.round(n);
 
 /**
+ * A rate as a percentage for the derivation text. Rounded to 0.1 so a rate
+ * like 0.07 reads "7%" rather than the float artifact "7.000000000000001%" —
+ * the derivation is what the model repeats to a visitor.
+ */
+const pct = (rate: number): string => `${Math.round(rate * 1000) / 10}%`;
+
+/**
  * Compute an estimate, or return a VERIFY result when the basis cannot
  * responsibly produce one. Never throws and never guesses: an unknown project
  * type, an unpriced type, or a missing square footage on a per-sqft type all
@@ -58,7 +65,10 @@ export function computeEstimate(
   input: EstimateInput,
   basis: EstimatingBasis = ESTIMATING_BASIS
 ): EstimateComputation {
-  const projectType = findProjectType(input.projectType);
+  // Look the type up in the basis being computed against — not always the
+  // shipped one — so a candidate basis (estimating review) prices with its
+  // own bands, not the old bands and the new rates.
+  const projectType = findProjectType(input.projectType, basis);
 
   if (!projectType) {
     return {
@@ -139,7 +149,7 @@ export function computeEstimate(
         (materialCount
           ? `, plus ${materialCount} premium selection${materialCount === 1 ? "" : "s"} moving it to ${Math.round(position * 100)}%.`
           : "."),
-      `Breakdown splits the expected figure: labor ${Math.round(basis.laborShare * 100)}%, permits ${basis.permitRate * 100}%, contingency ${basis.contingencyRate * 100}%, materials the remainder.`,
+      `Breakdown splits the expected figure: labor ${pct(basis.laborShare)}, permits ${pct(basis.permitRate)}, contingency ${pct(basis.contingencyRate)}, materials the remainder.`,
     ],
   };
 }

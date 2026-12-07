@@ -14,6 +14,10 @@
  * - checkout.session.completed → record payment link completion
  * - invoice.payment_failed → flag for follow-up
  * - charge.refunded → record refund + post negative ledger reversal
+ *
+ * Idempotency: the billing_events insert (UNIQUE stripe_event_id) is the gate.
+ * Only the delivery that inserted the row posts to the ledger; a failed write
+ * returns 500 so Stripe retries instead of the payment being silently lost.
  */
 import type { Handler } from "@netlify/functions";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -90,28 +94,104 @@ async function resolveRefundProjectId(
   return null;
 }
 
+/** Postgres error codes the billing insert can hit. */
+const PG_UNIQUE_VIOLATION = "23505";
+const PG_FOREIGN_KEY_VIOLATION = "23503";
+
 /**
- * Idempotency guard: has this Stripe event id already been recorded in
- * billing_events? Called before inserting the current event, so a `true`
- * result means a prior delivery of the same event already landed and we must
- * not post the ledger entry again. Fails open (returns false) on read errors so
- * a transient DB hiccup never silently drops a real payment reconciliation.
+ * Thrown when a write fails in a way Stripe should retry. The handler turns it
+ * into a 500, and Stripe redelivers the event (with backoff, for up to 3 days).
  */
-async function eventAlreadyRecorded(
+class RetryableWebhookError extends Error {}
+
+/**
+ * Record a Stripe event in billing_events — this insert IS the idempotency
+ * gate. `stripe_event_id` is UNIQUE, so a redelivered (or concurrently
+ * delivered) event fails with a unique violation and we report "duplicate";
+ * only the delivery whose insert actually landed may post to the ledger.
+ * (A read-then-write pre-check let two concurrent deliveries both pass and
+ * both post the payment.)
+ *
+ * - "recorded":  new event, linked to `row.project_id` → safe to post ledger.
+ * - "unlinked":  new event, but its project id doesn't exist (FK violation);
+ *                recorded with no project so the money is still visible to
+ *                admin, and nothing is posted to any ledger.
+ * - "duplicate": already processed → do nothing more.
+ *
+ * Any other failure throws RetryableWebhookError so the payment isn't lost
+ * behind a 200 that tells Stripe to stop retrying.
+ */
+async function recordBillingEvent(
   db: SupabaseClient,
-  stripeEventId: string | undefined
-): Promise<boolean> {
-  if (!stripeEventId) return false;
-  const { data, error } = await db
-    .from("billing_events")
-    .select("id")
-    .eq("stripe_event_id", stripeEventId)
-    .limit(1);
-  if (error) {
-    console.error("[stripe-webhook] idempotency check failed:", error);
-    return false;
+  row: Record<string, unknown> & { project_id?: number | null }
+): Promise<"recorded" | "unlinked" | "duplicate"> {
+  const { error } = await db.from("billing_events").insert(row);
+  if (!error) return "recorded";
+  if (error.code === PG_UNIQUE_VIOLATION) return "duplicate";
+  if (error.code === PG_FOREIGN_KEY_VIOLATION && row.project_id != null) {
+    console.error(
+      `[stripe-webhook] project ${row.project_id} not found; recording event ${String(row.stripe_event_id)} unlinked`
+    );
+    const retry = await db
+      .from("billing_events")
+      .insert({ ...row, project_id: null });
+    if (!retry.error) return "unlinked";
+    if (retry.error.code === PG_UNIQUE_VIOLATION) return "duplicate";
+    console.error("[stripe-webhook] Insert error:", retry.error);
+    throw new RetryableWebhookError("billing_events insert failed");
   }
-  return Array.isArray(data) && data.length > 0;
+  console.error("[stripe-webhook] Insert error:", error);
+  throw new RetryableWebhookError("billing_events insert failed");
+}
+
+/**
+ * Post a ledger entry for an event we just recorded. If the ledger write
+ * fails, remove the billing_events row so Stripe's retry is not mistaken for
+ * a duplicate — otherwise the payment would never reach the ledger.
+ */
+async function postLedgerOrRollback(
+  db: SupabaseClient,
+  stripeEventId: string,
+  entry: Record<string, unknown>
+): Promise<void> {
+  const { error } = await db.from("ledger_entries").insert(entry);
+  if (!error) return;
+  console.error("[stripe-webhook] Ledger insert error:", error);
+  const rollback = await db
+    .from("billing_events")
+    .delete()
+    .eq("stripe_event_id", stripeEventId);
+  if (rollback.error) {
+    // The retry will now look like a duplicate. Make it loud: this payment
+    // needs a manual ledger entry.
+    console.error(
+      `[stripe-webhook] MANUAL RECONCILIATION NEEDED: event ${stripeEventId} is in billing_events but not the ledger`,
+      rollback.error
+    );
+  }
+  throw new RetryableWebhookError("ledger insert failed");
+}
+
+/**
+ * Amount of THIS refund, in cents. `charge.amount_refunded` is cumulative
+ * across every refund on the charge, so using it on a second partial refund
+ * would reverse the first one again. Stripe sends the prior cumulative value
+ * in `previous_attributes`, which gives the exact delta on every API version;
+ * `charge.refunds` (newest first) is only present on API versions before
+ * 2022-11-15, so it is the fallback.
+ */
+export function refundDeltaCents(
+  charge: Record<string, any>,
+  previousAttributes: Record<string, any> | undefined
+): number {
+  const total = charge.amount_refunded;
+  const before = previousAttributes?.amount_refunded;
+  if (typeof total === "number" && typeof before === "number") {
+    return Math.max(0, total - before);
+  }
+  const latest = charge.refunds?.data?.[0]?.amount;
+  if (typeof latest === "number") return latest;
+  return typeof total === "number" ? total : 0;
 }
 
 /**
@@ -122,6 +202,7 @@ async function eventAlreadyRecorded(
  */
 async function recordLedgerPayment(
   db: SupabaseClient,
+  stripeEventId: string,
   input: {
     projectId: number;
     amountCents: number;
@@ -140,7 +221,7 @@ async function recordLedgerPayment(
     ? `Client payment of $${dollars} ${currency} received via Stripe for ${input.source} ${ref}.`
     : `Client payment of $${dollars} ${currency} received via Stripe (${input.source}).`;
 
-  const { error } = await db.from("ledger_entries").insert({
+  await postLedgerOrRollback(db, stripeEventId, {
     project_id: input.projectId,
     author_id: null,
     entry_type: "milestone",
@@ -151,7 +232,6 @@ async function recordLedgerPayment(
     document_name: ref ? `Invoice ${ref}` : null,
     visible_to_client: true,
   });
-  if (error) console.error("[stripe-webhook] Ledger insert error:", error);
 }
 
 /**
@@ -252,6 +332,14 @@ export const handler: Handler = async event => {
       body: JSON.stringify({ error: "No event data" }),
     };
   }
+  // The event id is the idempotency key; Stripe always sends one.
+  if (typeof body.id !== "string" || !body.id) {
+    return {
+      statusCode: 400,
+      headers,
+      body: JSON.stringify({ error: "No event id" }),
+    };
+  }
 
   const db = requireSupabaseAdmin();
 
@@ -259,12 +347,7 @@ export const handler: Handler = async event => {
     switch (eventType) {
       case "invoice.paid": {
         const projectId = resolveInvoiceProjectId(data);
-        // Check for a prior delivery BEFORE we insert this event's row, so the
-        // ledger entry is posted at most once per Stripe event.
-        const alreadyRecorded =
-          projectId !== null ? await eventAlreadyRecorded(db, body.id) : false;
-
-        const { error } = await db.from("billing_events").insert({
+        const outcome = await recordBillingEvent(db, {
           stripe_event_id: body.id,
           stripe_invoice_id: data.id,
           event_type: "invoice.paid",
@@ -281,12 +364,12 @@ export const handler: Handler = async event => {
             invoice_number: data.number,
           },
         });
-        if (error) console.error("[stripe-webhook] Insert error:", error);
 
-        // Reconcile the payment into the project ledger. Skip when we can't
-        // resolve a project or when this event was already processed.
-        if (projectId !== null && !alreadyRecorded) {
-          await recordLedgerPayment(db, {
+        // Reconcile the payment into the project ledger — only for the
+        // delivery that actually recorded the event, and only when it
+        // belongs to a real project.
+        if (projectId !== null && outcome === "recorded") {
+          await recordLedgerPayment(db, body.id, {
             projectId,
             amountCents: data.amount_paid ?? 0,
             currency: data.currency ?? "usd",
@@ -301,10 +384,7 @@ export const handler: Handler = async event => {
 
       case "checkout.session.completed": {
         const projectId = parseProjectId(data.metadata?.project_id);
-        const alreadyRecorded =
-          projectId !== null ? await eventAlreadyRecorded(db, body.id) : false;
-
-        const { error } = await db.from("billing_events").insert({
+        const outcome = await recordBillingEvent(db, {
           stripe_event_id: body.id,
           event_type: "checkout.completed",
           amount_cents: data.amount_total ?? 0,
@@ -319,10 +399,9 @@ export const handler: Handler = async event => {
             session_id: data.id,
           },
         });
-        if (error) console.error("[stripe-webhook] Insert error:", error);
 
-        if (projectId !== null && !alreadyRecorded) {
-          await recordLedgerPayment(db, {
+        if (projectId !== null && outcome === "recorded") {
+          await recordLedgerPayment(db, body.id, {
             projectId,
             amountCents: data.amount_total ?? 0,
             currency: data.currency ?? "usd",
@@ -336,7 +415,7 @@ export const handler: Handler = async event => {
       }
 
       case "invoice.payment_failed": {
-        const { error } = await db.from("billing_events").insert({
+        await recordBillingEvent(db, {
           stripe_event_id: body.id,
           stripe_invoice_id: data.id,
           event_type: "payment_failed",
@@ -350,23 +429,18 @@ export const handler: Handler = async event => {
             next_attempt: data.next_payment_attempt,
           },
         });
-        if (error) console.error("[stripe-webhook] Insert error:", error);
         break;
       }
 
       case "charge.refunded": {
         const projectId = await resolveRefundProjectId(db, data);
-        const alreadyRecorded =
-          projectId !== null ? await eventAlreadyRecorded(db, body.id) : false;
-
-        // Amount of THIS refund: prefer the newest refund object's amount.
-        // data.amount_refunded is cumulative across all refunds on the
-        // charge, so it would double-count on repeated partial-refund events.
         const latestRefund = data.refunds?.data?.[0];
-        const refundCents: number =
-          latestRefund?.amount ?? data.amount_refunded ?? 0;
+        const refundCents = refundDeltaCents(
+          data,
+          body.data?.previous_attributes
+        );
 
-        const { error } = await db.from("billing_events").insert({
+        const outcome = await recordBillingEvent(db, {
           stripe_event_id: body.id,
           event_type: "charge.refunded",
           amount_cents: refundCents,
@@ -383,28 +457,23 @@ export const handler: Handler = async event => {
             amount_refunded_cumulative: data.amount_refunded ?? 0,
           },
         });
-        if (error) console.error("[stripe-webhook] Insert error:", error);
 
         // Post a negative ledger entry so the immutable ledger and the portal
-        // financials reflect the reversal. Same idempotency guard as payments.
-        if (projectId !== null && !alreadyRecorded && refundCents > 0) {
+        // financials reflect the reversal. Same idempotency gate as payments.
+        if (projectId !== null && outcome === "recorded" && refundCents > 0) {
           const dollars = (-(refundCents / 100)).toFixed(2);
           const currency = (data.currency || "usd").toUpperCase();
-          const { error: ledgerError } = await db
-            .from("ledger_entries")
-            .insert({
-              project_id: projectId,
-              author_id: null,
-              entry_type: "milestone",
-              title: "Refund issued",
-              description: `Refund of ${(refundCents / 100).toFixed(2)} ${currency} issued via Stripe (charge ${data.id}).`,
-              amount_delta: dollars,
-              document_url: null,
-              document_name: null,
-              visible_to_client: true,
-            });
-          if (ledgerError)
-            console.error("[stripe-webhook] Ledger insert error:", ledgerError);
+          await postLedgerOrRollback(db, body.id, {
+            project_id: projectId,
+            author_id: null,
+            entry_type: "milestone",
+            title: "Refund issued",
+            description: `Refund of ${(refundCents / 100).toFixed(2)} ${currency} issued via Stripe (charge ${data.id}).`,
+            amount_delta: dollars,
+            document_url: null,
+            document_name: null,
+            visible_to_client: true,
+          });
         }
         break;
       }

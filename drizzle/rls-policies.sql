@@ -212,7 +212,8 @@ CREATE POLICY "schedule_items_client_select"
 -- ============================================================
 -- 6. estimates
 --    • Admins: full access.
---    • Clients: can read estimates linked to their client record.
+--    • Clients: can read estimates linked to their client record, once
+--      sent (drafts stay private — migration 0017).
 -- ============================================================
 ALTER TABLE public.estimates ENABLE ROW LEVEL SECURITY;
 
@@ -226,7 +227,10 @@ DROP POLICY IF EXISTS "estimates_client_select" ON public.estimates;
 CREATE POLICY "estimates_client_select"
   ON public.estimates FOR SELECT
   TO authenticated
-  USING (client_id = public.client_id_for_user());
+  USING (
+    client_id = public.client_id_for_user()
+    AND (sent_to_client = true OR approved_by_client = true)
+  );
 
 -- ============================================================
 -- 7. ledger_entries
