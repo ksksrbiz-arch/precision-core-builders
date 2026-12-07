@@ -2,77 +2,97 @@
 
 Loaded when: you need to find where something lives.
 
-## 4. File Structure (Actual)
+Verified against the tree on 2026-12-07. When this disagrees with the code,
+the code wins — fix this file.
+
+## Layout
 
 ```
 precision-core-builders/
-├── client/
-│   ├── src/
-│   │   ├── _core/hooks/         # useAuth.ts (core auth hook)
-│   │   ├── components/
-│   │   │   ├── ui/              # 50+ shadcn/ui components (button, card, dialog, etc.)
-│   │   │   ├── AIChatBox.tsx    # AI chat interface
-│   │   │   ├── DashboardLayout.tsx
-│   │   │   ├── ErrorBoundary.tsx
-│   │   │   └── Map.tsx          # Google Maps integration
-│   │   ├── contexts/            # ThemeContext.tsx
-│   │   ├── hooks/               # useMobile, useComposition, usePersistFn
-│   │   ├── lib/
-│   │   │   ├── trpc.ts          # tRPC client setup
-│   │   │   └── utils.ts         # cn() utility (clsx + tailwind-merge)
-│   │   ├── pages/
-│   │   │   ├── Home.tsx         # Landing page
-│   │   │   ├── NotFound.tsx     # in-app 404 page (prerendered to 404.html at build)
-│   │   │   └── ComponentShowcase.tsx
-│   │   ├── App.tsx              # Router (Wouter)
-│   │   ├── main.tsx             # React + tRPC + React Query setup
-│   │   ├── const.ts             # getLoginUrl(), COOKIE_NAME
-│   │   └── index.css            # Tailwind theme + custom styles
-│   └── public/                  # Static assets
-├── server/
-│   ├── _core/
-│   │   ├── index.ts             # Express entry point (LEGACY — migrate to Netlify Functions)
-│   │   ├── trpc.ts              # Router, publicProcedure, protectedProcedure, adminProcedure
-│   │   ├── context.ts           # TrpcContext, createContext
-│   │   ├── oauth.ts             # OAuth callback (LEGACY — replace with Netlify Identity)
-│   │   ├── sdk.ts               # Manus OAuth SDK (LEGACY — replace with Netlify Identity)
-│   │   ├── cookies.ts           # Session cookie options (LEGACY)
-│   │   ├── env.ts               # Environment variable aggregation
-│   │   ├── vite.ts              # Vite dev server setup
-│   │   ├── systemRouter.ts      # health, notifyOwner endpoints
-│   │   ├── llm.ts               # LLM types (stubbed)
-│   │   ├── voiceTranscription.ts # Voice-to-text interface (stubbed)
-│   │   ├── notification.ts      # Notification delivery (stubbed)
-│   │   └── map.ts               # Map utilities
-│   ├── routers.ts               # appRouter definition
-│   ├── db.ts                    # Drizzle ORM, user queries (adapt to Netlify DB extension)
-│   ├── storage.ts               # AWS S3 helpers (LEGACY — replace with Netlify Blobs)
-│   └── auth.logout.test.ts      # Test file
-├── shared/
-│   ├── _core/errors.ts          # HttpError, BadRequestError, UnauthorizedError, ForbiddenError
-│   ├── const.ts                 # COOKIE_NAME, ONE_YEAR_MS, AXIOS_TIMEOUT_MS, error messages
-│   └── types.ts                 # Shared TypeScript types
+├── client/                      # React 19 SPA (Vite), deployed as static assets
+│   ├── index.html               # Also registers every Netlify Form statically
+│   ├── public/                  # sitemap.xml (generated), _redirects, sw.js, icons
+│   └── src/
+│       ├── App.tsx              # Routes (wouter, patched — see patches/)
+│       ├── main.tsx             # React + tRPC + React Query bootstrap
+│       ├── _core/               # apiError, validation, hooks/useAuth
+│       ├── components/          # App components; ui/ = shadcn/ui primitives
+│       │   ├── ai/  layout/  plan/  portfolio/  ui/
+│       │   └── GanttChart, OpsCopilot, PortalAssistant, PoReceiveDialog, …
+│       ├── config/              # projects.ts, schedule.ts — client-side config
+│       ├── data/                # Static marketing data (portfolio projects)
+│       ├── hooks/               # useRealtimeTable, useSEO, usePlanWorkspace, …
+│       ├── lib/                 # trpc, supabase, formatters, paymentBasis,
+│       │                        #   ganttMath, scheduleOrder, planScene, seo, …
+│       └── pages/
+│           ├── admin/           # Eric's back office (Command Center, projects,
+│           │                    #   estimates, schedule, ledger, billing, …)
+│           ├── portal/          # Client portal (dashboard, payments, ledger,
+│           │                    #   finishes, reports, blueprint)
+│           ├── auth/            # Login, DevLogin
+│           ├── services/        # Service pages (_template + index)
+│           ├── locations/       # Service-area pages (_template + index)
+│           ├── blog/            # Blog posts
+│           └── Home, About, Contact, Estimator, FAQ, Portfolio, Showroom, …
+├── server/                      # tRPC API, served by netlify/functions/trpc.ts
+│   ├── routers.ts               # appRouter — registers every domain router
+│   ├── routers/                 # One router per domain (projects, estimates,
+│   │                            #   ledger, schedule, fieldReports, …)
+│   ├── _data/                   # Supabase repositories (*Repo.ts) — the only
+│   │                            #   layer that talks to tables
+│   ├── db.ts                    # Supabase service-role client
+│   └── _core/
+│       ├── trpc.ts              # publicProcedure / protectedProcedure / adminProcedure
+│       ├── access.ts            # assertProjectAccess — client ownership checks
+│       ├── context.ts  auth/    # Request context, token verification
+│       ├── ai/                  # router.ts (deterministic routing), specialists,
+│       │                        #   tools, projectState
+│       ├── llm.ts  aiUsage.ts   # Provider chain + usage metering
+│       ├── opsSnapshot.ts       # Admin co-pilot grounding data
+│       ├── portalSnapshot.ts    # Client portal assistant grounding data
+│       ├── env.ts               # Environment variable aggregation
+│       └── index.ts  vite.ts    # Legacy local Express entry (dev only)
+├── netlify/functions/           # Production serverless functions
+│   ├── trpc.ts                  # Mounts the tRPC appRouter
+│   ├── stripe-webhook.ts  stripe-billing.ts
+│   ├── submission-created.ts    # Netlify Forms trigger → scored lead
+│   ├── n8n-webhook.ts           # Automation relay (auth: secret or admin)
+│   ├── ai-*.ts  portal-*.ts     # AI surfaces (all routed via server/_core/ai)
+│   ├── daily-briefing.ts  weather-schedule.ts   # Scheduled functions
+│   ├── _lib/                    # crypto, http, llm/, moneyGuard
+│   ├── _utils/                  # authGuard, corsGuard, rateLimiter, leadDelivery, …
+│   └── __tests__/               # Function tests (vitest)
+├── shared/                      # Code used by client, server and functions
+│   ├── estimating/              # basis.ts (dated rates), compute.ts, validateBasis.ts
+│   ├── businessDate.ts          # businessToday() — Pacific calendar date
+│   ├── siteRoutes.ts            # Source of truth for sitemap + redirects
+│   ├── poReceipt.ts  scheduleDeps.ts  planMeasure.ts  finishOptions.ts
+│   └── const.ts  types.ts  _core/errors.ts
 ├── drizzle/
-│   ├── schema.ts                # Database schema (users table)
-│   ├── relations.ts             # Table relationships
-│   └── 0000_rapid_donald_blake.sql  # Initial migration
-├── netlify/
-│   └── functions/               # Serverless functions (planned, not implemented)
+│   ├── schema.ts  relations.ts  # Schema reference (Postgres / Supabase)
+│   ├── migrations/              # Hand-written, reviewed SQL — committed
+│   └── *.sql                    # RLS, ledger immutability, audits
+├── scripts/                     # Build steps (sitemap, redirects, prerender, SW
+│                                #   stamp), checks (estimating, eval-ai, marketing),
+│                                #   smoke tests, toolchain.test.ts
+├── context/                     # ICM layers: references/ and workflows/
+├── docs/                        # Operating contracts, audits, guides; archive/
 ├── patches/                     # pnpm patches (wouter@3.7.1)
-├── .env.example                 # Environment variable template
-├── drizzle.config.ts            # Drizzle Kit config (MySQL dialect)
-├── vite.config.ts               # Vite config
-├── vitest.config.ts             # Test config
-├── tsconfig.json                # TypeScript config
-├── netlify.toml                 # Netlify deployment config
-├── components.json              # shadcn/ui config
-├── .prettierrc                  # 80 chars, 2 spaces, trailing commas
-└── package.json                 # Scripts, dependencies
+├── netlify.toml                 # Build, functions, headers, redirects
+├── vite.config.ts  vitest.config.ts  tsconfig.json  drizzle.config.ts
+└── package.json                 # pnpm pinned via "packageManager" — never add
+                                 #   pnpm as a dependency (see scripts/toolchain.test.ts)
 ```
 
-### Path Aliases
+## Path aliases
 
-- `@/*` → `client/src/*`
+- `@/*` → `client/src/*` (client code)
 - `@shared/*` → `shared/*`
+- Server and function code imports `shared/` by relative path
+  (`../../shared/...`), which is what the function bundler resolves.
 
----
+## Tests live next to the code
+
+Vitest picks up `*.test.ts(x)` under `client/src`, `server`, `shared`,
+`netlify/functions/__tests__` and `scripts` (see `vitest.config.ts`). A test
+that needs the DOM starts with `// @vitest-environment jsdom`.
