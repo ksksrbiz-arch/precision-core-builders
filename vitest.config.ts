@@ -41,16 +41,12 @@ export default defineConfig({
       "client/src/pages/**/*.test.{ts,tsx}",
       "client/src/lib/**/*.test.ts",
       "client/src/hooks/**/*.test.{ts,tsx}",
+      // Repo/toolchain guards (package manager pinning, workflow config).
+      "scripts/**/*.test.ts",
     ],
-    // Vitest 4: environmentMatchGlobs → projects[].test.environment.
-    // Keeping a single "node" env with jsdom override on the one
-    // client-side test file; that matches Vitest 4's recommended path
-    // until we migrate to the projects API.
+    // Default to node. Vitest 4 removed environmentMatchGlobs, so a test
+    // that needs the DOM declares it itself with a first-line docblock:
+    //   // @vitest-environment jsdom
     environment: "node",
-    environmentMatchGlobs: [
-      ["client/**", "jsdom"],
-      ["netlify/**", "node"],
-      ["server/**", "node"],
-    ],
   },
 });
