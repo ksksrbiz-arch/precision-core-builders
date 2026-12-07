@@ -3,7 +3,7 @@
  * the ledger (cost_adjustment entries), not the stale `projects.actual_cost`
  * column — otherwise every project looks free and "over budget" never fires.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const tables: Record<string, unknown[]> = {};
 /** Exact counts the mocked DB reports for head/count queries, by table. */
@@ -125,5 +125,29 @@ describe("buildOpsSnapshot", () => {
     getCostAdjustmentTotals.mockResolvedValue(new Map());
     const snap = await buildOpsSnapshot();
     expect(snap.rollups.projectCount).toBe(2);
+  });
+
+  describe("overdue tasks use the Pacific business date", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("does not flag a task due today as overdue in the evening", async () => {
+      getCostAdjustmentTotals.mockResolvedValue(new Map());
+      // 2026-12-07 17:30 PST — UTC has already rolled over to the 8th.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-08T01:30:00Z"));
+      tables.schedule_items = [
+        { title: "Due today", project_id: 1, planned_end: "2026-12-07" },
+        { title: "Due yesterday", project_id: 1, planned_end: "2026-12-06" },
+      ];
+
+      const snap = await buildOpsSnapshot();
+
+      expect(snap.rollups.overdueTasks).toEqual([
+        "Due yesterday [Canby Farmhouse]",
+      ]);
+      expect(snap.text).toContain('"today":"2026-12-07"');
+    });
   });
 });
