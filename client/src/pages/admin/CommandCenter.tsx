@@ -55,6 +55,7 @@ import { useLocation } from "wouter";
 import {
   CHART_COLORS,
   CHART_TOOLTIP_STYLE,
+  keepSeriesOrder,
   projectStatusSeries,
 } from "@/pages/admin/Analytics";
 import {
@@ -1050,7 +1051,10 @@ export default function CommandCenter() {
                     tickLine={false}
                     width={20}
                   />
-                  <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
+                  <Tooltip
+                    contentStyle={CHART_TOOLTIP_STYLE}
+                    itemSorter={keepSeriesOrder}
+                  />
                   <Bar dataKey="value" radius={[2, 2, 0, 0]}>
                     {statusData.map((entry, i) => (
                       <Cell key={i} fill={entry.fill} />
@@ -1091,7 +1095,8 @@ export default function CommandCenter() {
                   />
                   <Tooltip
                     contentStyle={CHART_TOOLTIP_STYLE}
-                    formatter={(v: number) => [formatCurrency(v * 1000), ""]}
+                    itemSorter={keepSeriesOrder}
+                    formatter={v => [formatCurrency(Number(v) * 1000), ""]}
                   />
                   <Bar
                     dataKey="value"
@@ -1263,7 +1268,10 @@ export default function CommandCenter() {
                   tickLine={false}
                 />
                 <YAxis hide />
-                <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
+                <Tooltip
+                  contentStyle={CHART_TOOLTIP_STYLE}
+                  itemSorter={keepSeriesOrder}
+                />
                 <Bar
                   dataKey="reports"
                   name="Reports"

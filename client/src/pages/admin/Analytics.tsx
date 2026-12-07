@@ -123,6 +123,14 @@ export const CHART_TOOLTIP_STYLE = {
   fontSize: 11,
 } as const;
 
+/**
+ * Recharts `<Tooltip itemSorter>` that keeps rows in the order the series are
+ * drawn (Estimated before Actual, Reports before Issues). Recharts 3 sorts
+ * tooltip rows alphabetically by name unless told otherwise; its sort is
+ * stable, so a constant key leaves the series order untouched.
+ */
+export const keepSeriesOrder = () => 0;
+
 /** Categorical cycle for per-project series. */
 const COLORS = [
   CHART_COLORS.primary,
@@ -453,7 +461,10 @@ export default function Analytics() {
                           <Cell key={i} fill={entry.fill} />
                         ))}
                       </Pie>
-                      <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
+                      <Tooltip
+                        contentStyle={CHART_TOOLTIP_STYLE}
+                        itemSorter={keepSeriesOrder}
+                      />
                       <Legend iconSize={8} wrapperStyle={{ fontSize: 10 }} />
                     </PieChart>
                   </ResponsiveContainer>
@@ -482,7 +493,10 @@ export default function Analytics() {
                         tickLine={false}
                       />
                       <YAxis hide />
-                      <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
+                      <Tooltip
+                        contentStyle={CHART_TOOLTIP_STYLE}
+                        itemSorter={keepSeriesOrder}
+                      />
                       <Bar
                         dataKey="reports"
                         name="Reports"
@@ -535,7 +549,8 @@ export default function Analytics() {
                     />
                     <Tooltip
                       contentStyle={CHART_TOOLTIP_STYLE}
-                      formatter={(v: number) => fmt(v)}
+                      itemSorter={keepSeriesOrder}
+                      formatter={v => fmt(Number(v))}
                     />
                     <Bar
                       dataKey="estimated"
@@ -588,10 +603,11 @@ export default function Analytics() {
                     />
                     <Tooltip
                       contentStyle={CHART_TOOLTIP_STYLE}
-                      formatter={(value: number, name) =>
+                      itemSorter={keepSeriesOrder}
+                      formatter={(value, name) =>
                         name === "margin"
-                          ? [`${value.toFixed(1)}%`, "Margin"]
-                          : [formatCompactCurrency(value), "Profit"]
+                          ? [`${Number(value).toFixed(1)}%`, "Margin"]
+                          : [formatCompactCurrency(Number(value)), "Profit"]
                       }
                     />
                     <Bar dataKey="margin" name="margin" radius={[0, 2, 2, 0]}>

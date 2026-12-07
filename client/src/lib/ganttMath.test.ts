@@ -3,6 +3,7 @@ import {
   STATUS_COLORS,
   WEATHER_SENSITIVE_COLOR,
   BAR_ROW_FILL,
+  barTaskId,
   dateToISO,
   dependencyConnector,
   dragDaysFromPixels,
@@ -165,5 +166,31 @@ describe("dependencyConnector", () => {
         index: 0,
       })
     ).toBeNull();
+  });
+});
+
+describe("barTaskId", () => {
+  it("reads the id from payload (recharts 3 event data has no top-level id)", () => {
+    expect(
+      barTaskId({ name: "Framing", start: 4, duration: 9, payload: { id: 7 } })
+    ).toBe(7);
+  });
+
+  it("prefers payload over a top-level id", () => {
+    expect(barTaskId({ id: 1, payload: { id: 2 } })).toBe(2);
+  });
+
+  it("falls back to a top-level id (recharts 2 event data)", () => {
+    expect(barTaskId({ id: 3 })).toBe(3);
+  });
+
+  it("returns null when there is no usable id", () => {
+    expect(barTaskId(undefined)).toBeNull();
+    expect(barTaskId(null)).toBeNull();
+    expect(barTaskId("7")).toBeNull();
+    expect(barTaskId({})).toBeNull();
+    expect(barTaskId({ payload: null })).toBeNull();
+    expect(barTaskId({ payload: { id: "7" } })).toBeNull();
+    expect(barTaskId({ payload: { id: Number.NaN } })).toBeNull();
   });
 });

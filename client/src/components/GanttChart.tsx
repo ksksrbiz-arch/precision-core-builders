@@ -43,6 +43,7 @@ import {
 import {
   BAR_CATEGORY_GAP,
   STATUS_COLORS,
+  barTaskId,
   dateToISO,
   dependencyConnector,
   dragDaysFromPixels,
@@ -112,9 +113,16 @@ function getBarColor(bar: GanttBarData): string {
   return barColorFor(bar.status, bar.weatherSensitive);
 }
 
+/**
+ * Stable default for `items`. A fresh `[]` default would be a new reference on
+ * every render, re-firing the sync effect below (which depends on `items`) and
+ * looping setTasks → render → setTasks once the schedule query resolves.
+ */
+const NO_ITEMS: ScheduleItem[] = [];
+
 export function GanttChart({
   projectId,
-  items = [],
+  items = NO_ITEMS,
   onTaskUpdate,
   onTaskSave,
   onTaskDelete,
@@ -440,8 +448,9 @@ export function GanttChart({
    * predecessor finishes.
    */
   const renderBar = (props: any) => {
-    const { x, y, width, height, payload } = props;
-    const bar = barById.get(payload?.id);
+    const { x, y, width, height } = props;
+    const id = barTaskId(props);
+    const bar = id === null ? undefined : barById.get(id);
     const connectors = !bar
       ? []
       : bar.deps.flatMap(depId => {
@@ -608,9 +617,14 @@ export function GanttChart({
                         ? "grabbing"
                         : "grab",
                   }}
-                  onMouseDown={(data: any, _idx: number, e: React.MouseEvent) =>
-                    handleBarMouseDown(e, data.id)
-                  }
+                  onMouseDown={(
+                    data: unknown,
+                    _idx: number,
+                    e: React.MouseEvent
+                  ) => {
+                    const id = barTaskId(data);
+                    if (id !== null) handleBarMouseDown(e, id);
+                  }}
                 >
                   {chartData.map((entry, index) => (
                     <Cell
