@@ -8,7 +8,13 @@
  * row centres.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { cloneElement } from "react";
 import type { ScheduleItem } from "./GanttChart";
 
@@ -140,5 +146,60 @@ describe("dependency connectors (real chart geometry)", () => {
     expect(
       container.querySelectorAll('[data-testid="dependency-link"]')
     ).toHaveLength(0);
+  });
+});
+
+/**
+ * Desktop bar interactions go through recharts' Bar event handlers, whose
+ * event data changed shape in recharts 3 (the row's `id` moved to `payload`
+ * only). The mobile list has its own tests; these pin the chart path.
+ */
+describe("desktop bar interactions (real chart events)", () => {
+  const items = () => [
+    item({ id: 1, title: "A" }),
+    item({
+      id: 2,
+      title: "B",
+      planned_start: "2026-03-10",
+      planned_end: "2026-03-12",
+      depends_on: "1",
+    }),
+  ];
+
+  function barPaths(container: HTMLElement): Element[] {
+    return [...container.querySelectorAll(".recharts-bar-rectangle path")]
+      .filter(p => p.getAttribute("x") !== null)
+      .sort(
+        (a, b) => Number(a.getAttribute("y")) - Number(b.getAttribute("y"))
+      );
+  }
+
+  it("opens the editor for the clicked bar's task", async () => {
+    const { GanttChart } = await import("./GanttChart");
+    const { container } = render(<GanttChart projectId={1} items={items()} />);
+    const bar = barPaths(container)[1];
+    fireEvent.mouseDown(bar, { clientX: 300 });
+    fireEvent.mouseUp(document, { clientX: 300 });
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Edit task")).toBeTruthy();
+    expect(within(dialog).getByDisplayValue("B")).toBeTruthy();
+  });
+
+  it("reschedules the dragged bar's task by whole days", async () => {
+    const onTaskUpdate = vi.fn();
+    const { GanttChart } = await import("./GanttChart");
+    const { container } = render(
+      <GanttChart projectId={1} items={items()} onTaskUpdate={onTaskUpdate} />
+    );
+    const bar = barPaths(container)[1];
+    fireEvent.mouseDown(bar, { clientX: 300 });
+    fireEvent.mouseMove(document, { clientX: 350 });
+    fireEvent.mouseUp(document, { clientX: 350 }); // 50px = 10 days
+    expect(onTaskUpdate).toHaveBeenCalledTimes(1);
+    const [id, start, end] = onTaskUpdate.mock.calls[0];
+    expect(id).toBe(2);
+    expect((start as Date).toISOString().slice(0, 10)).toBe("2026-03-20");
+    expect((end as Date).toISOString().slice(0, 10)).toBe("2026-03-22");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

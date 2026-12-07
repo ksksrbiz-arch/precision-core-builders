@@ -86,6 +86,23 @@ export function dragDaysFromPixels(deltaX: number): number {
 }
 
 /**
+ * Task id of the bar a chart event or custom `shape` refers to.
+ *
+ * Recharts 3 spreads the row's fields onto bar event data but drops `id`
+ * (it is reserved for the SVG element), so the row's id is only reliable on
+ * `payload`. Recharts 2 had it in both places. Reading `payload` first keeps
+ * click-to-edit and drag-to-reschedule working on either version; anything
+ * that is not a finite number yields `null` so callers do nothing rather than
+ * act on the wrong task.
+ */
+export function barTaskId(data: unknown): number | null {
+  if (!data || typeof data !== "object") return null;
+  const d = data as { id?: unknown; payload?: { id?: unknown } | null };
+  const id = d.payload?.id ?? d.id;
+  return typeof id === "number" && Number.isFinite(id) ? id : null;
+}
+
+/**
  * Gap (as a fraction of a row's band) the chart leaves above AND below each
  * bar — i.e. the `barCategoryGap` prop. Recharts applies it on both sides, so
  * a bar fills `1 - 2 × gap` of its row. The connector math recovers the row

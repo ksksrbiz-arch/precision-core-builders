@@ -14,7 +14,7 @@ Loaded when: changing server architecture, routers, auth, or the database.
 | **Authentication**  | Supabase Auth                                      | JWT-based, admin/user roles, single verifier   |
 | **Storage**         | Supabase Storage                                   | Media/object storage (image + PDF URLs)        |
 | **Forms**           | React Hook Form + Zod 4                            | Type-safe validation                           |
-| **Charts**          | Recharts 2                                         | Data visualization                             |
+| **Charts**          | Recharts 3                                         | Data visualization                             |
 | **Platform**        | GitHub → Netlify                                   | CI/CD with edge deployment                     |
 | **Integrations**    | blueprint.am (optional, feature-flagged)           | See `docs/integrations/blueprint.md`           |
 | **Package Manager** | pnpm 10.4.1                                        | Strict, fast, workspace-ready                  |
