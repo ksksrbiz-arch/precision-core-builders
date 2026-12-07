@@ -15,14 +15,22 @@ import { PROMPTS, isLLMConfigError } from "./_lib/llm/prompts";
 import { routeAi } from "../../server/_core/ai/router";
 import { specialistPrompt } from "../../server/_core/ai/specialists";
 import { z } from "zod";
+import { ungroundedDollarFigures } from "../../server/_core/ai/moneyGrounding";
 import {
   ERIC_PRICING_RESPONSE,
   isPricingRequest,
 } from "./_utils/publicPricingPolicy";
 
+/**
+ * Input budget: the last 12 turns, each capped at 4,000 characters. A long
+ * message is truncated, not dropped — dropping it made the assistant answer
+ * the client's previous question instead of the one they just asked.
+ */
+const MAX_MESSAGES = 12;
+const MAX_CONTENT_CHARS = 4_000;
 const portalMessageSchema = z.object({
   role: z.enum(["user", "assistant"]),
-  content: z.string().max(4_000),
+  content: z.string().transform(s => s.slice(0, MAX_CONTENT_CHARS)),
 });
 
 export const handler = withGuards(
@@ -39,13 +47,14 @@ export const handler = withGuards(
   },
   async ({ event, user, json, error }) => {
     try {
-      const body = JSON.parse(event.body ?? "{}") as { messages?: unknown[] };
-      const messages = (body.messages ?? [])
-        .flatMap(m => {
+      const body = JSON.parse(event.body ?? "{}") as { messages?: unknown };
+      const raw = Array.isArray(body.messages) ? body.messages : [];
+      const messages = raw
+        .flatMap((m: unknown) => {
           const parsed = portalMessageSchema.safeParse(m);
           return parsed.success ? [parsed.data] : [];
         })
-        .slice(-12);
+        .slice(-MAX_MESSAGES);
 
       if (!messages.length) {
         return error(400, "No messages provided.");
@@ -83,8 +92,24 @@ export const handler = withGuards(
         temperature: 0.4,
       });
 
+      // Output validation (contract §8). The client may hear figures already
+      // recorded on their project — the contract amount, a selection's cost,
+      // a logged decision's budget impact. A figure the model produced itself
+      // is a price Eric never gave, and a VERIFY note can't un-show it to a
+      // client, so the whole answer falls back to the pricing hand-off.
+      // Only the project's own records count as a source: a figure the client
+      // typed ("Eric said 5000, right?") must not come back confirmed.
+      const ungrounded = ungroundedDollarFigures(result.text, [snapshot.text]);
+      if (ungrounded.length) {
+        console.warn(
+          "[portal-assistant] replaced an answer with ungrounded figures:",
+          ungrounded.join(", ")
+        );
+      }
+
       return json(200, {
-        text: result.text,
+        text: ungrounded.length ? ERIC_PRICING_RESPONSE : result.text,
+        validation: { ungroundedFigures: ungrounded },
         provider: result.provider,
         hasProjects: snapshot.hasProjects,
         route: route.id,

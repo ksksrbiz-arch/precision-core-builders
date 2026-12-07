@@ -18,8 +18,15 @@ import { withGuards } from "./_lib/http";
 import { PROMPTS, isLLMConfigError } from "./_lib/llm/prompts";
 import { routeAi } from "../../server/_core/ai/router";
 import { specialistPrompt } from "../../server/_core/ai/specialists";
+import {
+  ungroundedDollarFigures,
+  withMoneyVerify,
+} from "../../server/_core/ai/moneyGrounding";
 
 type DraftKind = "client-update" | "sub-briefing";
+
+const MAX_INSTRUCTION_CHARS = 1_000;
+const MAX_TRADE_CHARS = 100;
 
 const num = (v: unknown): number => {
   const n = typeof v === "string" ? parseFloat(v) : (v as number);
@@ -62,13 +69,17 @@ async function loadProjectContext(
   const db = getSupabaseAdmin();
   if (!db) return null;
 
-  const { data: project } = await db
+  // maybeSingle: "no such project" is null (→ 404), while a real query failure
+  // throws (→ 500). With .single() and the error ignored, a database outage
+  // read as "Project not found."
+  const { data: project, error: projectError } = await db
     .from("projects")
     .select(
       "id,name,status,project_type,city,address,completion_percent,contracted_budget"
     )
     .eq("id", projectId)
-    .single();
+    .maybeSingle();
+  if (projectError) throw new Error(projectError.message);
   if (!project) return null;
 
   const [{ data: schedule }, { data: reports }, { data: ledger }] =
@@ -146,7 +157,18 @@ export const handler = withGuards(
       return error(400, "Invalid JSON body");
     }
 
-    const { kind, projectId, trade, instruction } = body;
+    const { kind, projectId } = body;
+    // Free-text steers are optional; anything that isn't a string is ignored
+    // (a non-string used to throw inside the draft and surface as a 500), and
+    // both are capped so a paste can't inflate the prompt.
+    const instruction =
+      typeof body.instruction === "string"
+        ? body.instruction.trim().slice(0, MAX_INSTRUCTION_CHARS)
+        : "";
+    const trade =
+      typeof body.trade === "string"
+        ? body.trade.trim().slice(0, MAX_TRADE_CHARS)
+        : "";
 
     if (kind !== "client-update" && kind !== "sub-briefing") {
       return error(
@@ -171,9 +193,8 @@ export const handler = withGuards(
 
     try {
       if (kind === "client-update") {
-        const steer = instruction?.trim()
-          ? `\n\nSTEER FROM ERIC: ${instruction.trim()}`
-          : "";
+        const steer = instruction ? `\n\nSTEER FROM ERIC: ${instruction}` : "";
+        const projectData = `PROJECT DATA (JSON):\n${JSON.stringify(context)}`;
         const result = await invokeLLM({
           feature: "ai-draft:client-update",
           messages: [
@@ -191,22 +212,37 @@ export const handler = withGuards(
             },
             {
               role: "user",
-              content: `PROJECT DATA (JSON):\n${JSON.stringify(context)}${steer}`,
+              content: `${projectData}${steer}`,
             },
           ],
           maxTokens: 500,
           temperature: 0.4,
         });
+        // Output validation (contract §8). Eric reviews this before it goes
+        // to the client, so the draft is kept and an ungrounded figure is
+        // named in a VERIFY note he will see — never sent on unnoticed.
+        const draft = result.text.trim();
+        const ungrounded = ungroundedDollarFigures(draft, [
+          projectData,
+          instruction,
+        ]);
+        if (ungrounded.length) {
+          console.warn(
+            "[ai-draft] ungrounded dollar figures:",
+            ungrounded.join(", ")
+          );
+        }
         return json(200, {
-          draft: result.text.trim(),
+          draft: withMoneyVerify(draft, ungrounded),
+          validation: { ungroundedFigures: ungrounded },
           model: result.model,
           provider: result.provider,
         });
       }
 
       // sub-briefing
-      const tradeLine = trade?.trim()
-        ? `\n\nTARGET TRADE: ${trade.trim()} — focus on schedule items relevant to this trade.`
+      const tradeLine = trade
+        ? `\n\nTARGET TRADE: ${trade} — focus on schedule items relevant to this trade.`
         : "";
       const result = await invokeLLM({
         feature: "ai-draft:sub-briefing",

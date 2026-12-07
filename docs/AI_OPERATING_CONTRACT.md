@@ -152,15 +152,23 @@ complete a gate.
 Input validation is **not** output validation. `validateEstimate()` and
 `reasoningViolations()` in the estimator are the pattern to follow.
 
-Free-text answers over operational data (the Ops Co-pilot and the Daily
-Briefing) are checked by `ungroundedDollarFigures()`
-(`server/_core/ai/moneyGrounding.ts`): every dollar figure in the answer must
-match a number in the snapshot, a tool result, or the user's own message, to
-the precision it is written at. Prior assistant turns are not a source. A
-figure that fails is named in an appended `VERIFY` note and returned as
-`validation.ungroundedFigures`; the answer is kept, because the surface is
-internal and the rest may be sound. Arithmetic the model would otherwise do
-(an overrun, a total) is precomputed in the snapshot instead.
+Free-text answers over operational data are checked by
+`ungroundedDollarFigures()` (`server/_core/ai/moneyGrounding.ts`): every dollar
+figure must match a number the model was given, to the precision it is written
+at. What happens to a failure depends on who reads the answer:
+
+| Surface                  | Sources that count                      | On an ungrounded figure                                      |
+| :----------------------- | :-------------------------------------- | :----------------------------------------------------------- |
+| Ops Co-pilot             | snapshot, tool results, Eric's messages | answer kept, `VERIFY` note appended                          |
+| Daily Briefing           | snapshot                                | answer kept, `VERIFY` note appended                          |
+| `ai-draft` client update | project data, Eric's steer              | draft kept, `VERIFY` note for Eric to resolve before sending |
+| Portal assistant         | the client's project data only          | answer replaced by the pricing hand-off                      |
+
+A client never sees an ungrounded figure, because a note cannot un-show it,
+and a figure the client typed does not count as confirmed. Prior assistant
+turns are never a source. Failures are returned as
+`validation.ungroundedFigures`. Arithmetic the model would otherwise do (an
+overrun, a total) is precomputed in the snapshot instead.
 
 ## 9. Observability
 
