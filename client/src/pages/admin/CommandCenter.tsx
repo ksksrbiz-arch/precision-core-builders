@@ -293,9 +293,11 @@ function LeadScoringPanel({ enabled }: { enabled: boolean }) {
       setScoreError(
         status === "HTTP 429"
           ? "Rate limit reached. Please wait before scoring another lead."
-          : status === "HTTP 401" || status === "HTTP 403"
+          : status === "HTTP 401"
             ? "Your admin session has expired. Sign in again to score leads."
-            : "AI scoring service is temporarily unavailable. Please try again."
+            : status === "HTTP 403"
+              ? "This account doesn't have admin access to lead scoring."
+              : "AI scoring service is temporarily unavailable. Please try again."
       );
     } finally {
       if (!request.signal.aborted) setLoading(false);
@@ -752,7 +754,11 @@ export default function CommandCenter() {
   // bars, which reads as "the chart is broken" rather than "nothing recorded
   // yet". Hold each chart back until it has something to draw.
   const hasStatusData = statusData.some(d => d.value > 0);
-  const hasBudgetData = (stats?.totalActual ?? 0) > 0;
+  // Entries can net to zero or below (supplier credits), so "any costs
+  // logged" comes from the entry count, not the total's sign.
+  const hasBudgetData =
+    (stats?.projectsWithCostEntries ?? 0) > 0 ||
+    (stats?.totalActual ?? 0) !== 0;
 
   // Compact money: $950 · $248K · $2.4M. The old inline `${n/1000}k` rendered
   // a $2.4M pipeline as "$2400k" and rounded $1,499 down to "$1k".
