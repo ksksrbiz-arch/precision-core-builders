@@ -56,6 +56,22 @@ describe("package manager pinning", () => {
   });
 });
 
+describe("workflow step order", () => {
+  it("installs pnpm before setup-node", () => {
+    // setup-node v5+ caches through package.json's packageManager field and
+    // fails when pnpm is not on PATH yet.
+    for (const { name, text } of workflows) {
+      const pnpmAt = text.indexOf("pnpm/action-setup");
+      const nodeAt = text.indexOf("actions/setup-node");
+      if (pnpmAt === -1 || nodeAt === -1) continue;
+      expect(
+        pnpmAt,
+        `${name}: pnpm/action-setup after setup-node`
+      ).toBeLessThan(nodeAt);
+    }
+  });
+});
+
 describe("Node version", () => {
   it("runs CI on the same Node major as Netlify", () => {
     const netlifyNode = netlifyToml.match(/NODE_VERSION\s*=\s*"(\d+)"/)?.[1];

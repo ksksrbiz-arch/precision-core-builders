@@ -19,8 +19,6 @@ updates:
         update-types: ["minor", "patch"]
     # Major version bumps get individual PRs (may have breaking changes)
     open-pull-requests-limit: 10
-    reviewers:
-      - "ksksrbiz-arch"
     labels:
       - "dependencies"
       - "automated"
