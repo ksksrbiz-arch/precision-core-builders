@@ -2,8 +2,8 @@
 # Production domain: https://precisioncorebuilders.com (www 301-redirects to apex)
 #
 # Intent: the public marketing site (/, /about, /services, /portfolio, /faq,
-# /contact, /estimator) is open to search engines AND AI assistants — the
-# business explicitly wants AI discoverability. Private app surfaces stay
+# /contact, /blog, /showroom, /service-areas) is open to search engines AND
+# AI assistants — the business explicitly wants AI discoverability. Private app surfaces stay
 # blocked for every crawler: /admin, /portal, /auth, /api, /onboarding,
 # /dev-login, /callback.
 

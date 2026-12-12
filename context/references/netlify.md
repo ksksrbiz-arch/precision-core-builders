@@ -8,10 +8,10 @@ Netlify is the **sole infrastructure platform**. All services are managed throug
 
 ### 9.1. Build Configuration (`netlify.toml`)
 
-- **Build command:** `pnpm install && pnpm build`
+- **Build command:** `pnpm install --prod=false && pnpm build`
 - **Publish directory:** `dist/public`
-- **Node version:** 20
-- **API routing:** `/api/*` → Netlify Functions
+- **Node version:** 22 (pnpm pinned by `packageManager`; never add `pnpm` as a devDependency)
+- **API routing:** `/api/*` → Netlify Functions (via the generated `_redirects`)
 
 ### 9.2. Netlify Extensions to Use
 
@@ -27,14 +27,16 @@ Netlify is the **sole infrastructure platform**. All services are managed throug
 
 ### 9.3. Security Headers (auto-applied)
 
-- `X-Frame-Options: DENY`
-- `X-Content-Type-Options: nosniff`
-- `Permissions-Policy: camera=(), microphone=(), geolocation=()`
+- `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, HSTS, and a CSP
+- `Permissions-Policy: camera=(self), microphone=(self), geolocation=(self)`
+  (voice reports, site cam and weather need them on our own origin)
+- `netlify.toml` is the source of truth; keep this list in step with it.
 
 ### 9.4. Caching
 
-- JS/CSS assets: immutable, 1-year cache
-- Static files: 1-year cache
+- `/assets/*`, `*.js`, `*.css`: immutable, 1-year cache (Vite hashes the names)
+- `/sw.js`: `no-cache` (its own rule; it must update)
+- Icons and `apple-touch-icon.png`: 1 week; `manifest.json`: 1 day
 
 ---
 
