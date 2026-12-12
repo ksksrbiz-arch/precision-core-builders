@@ -137,6 +137,11 @@ export const LEGACY_REDIRECTS: readonly LegacyRedirect[] = [
   { from: "/work", to: "/portfolio", status: 301 },
   { from: "/projects", to: "/portfolio", status: 301 },
   { from: "/team", to: "/about", status: 301 },
+  // Common contractor-site URLs that bots and old links still request (seen as
+  // real 404s in the Netlify request logs, Dec 2026).
+  { from: "/about-us", to: "/about", status: 301 },
+  { from: "/our-team", to: "/about", status: 301 },
+  { from: "/contact-us", to: "/contact", status: 301 },
   // The public estimator was retired in favour of an on-site consultation.
   { from: "/quote", to: "/contact", status: 301 },
   { from: "/estimate", to: "/contact", status: 301 },

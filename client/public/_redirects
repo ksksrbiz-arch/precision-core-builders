@@ -12,6 +12,9 @@ http://www.precisioncorebuilders.com/*     https://precisioncorebuilders.com/:sp
 /work                                      /portfolio                                301
 /projects                                  /portfolio                                301
 /team                                      /about                                    301
+/about-us                                  /about                                    301
+/our-team                                  /about                                    301
+/contact-us                                /contact                                  301
 /quote                                     /contact                                  301
 /estimate                                  /contact                                  301
 /estimator                                 /contact                                  301
