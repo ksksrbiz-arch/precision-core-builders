@@ -312,13 +312,13 @@ function FilterRail({
                 type="button"
                 role="tab"
                 onClick={() => setFilter(f)}
-                aria-pressed={active}
+                aria-selected={active}
                 aria-label={`${f} — ${counts[f]} project${
                   counts[f] === 1 ? "" : "s"
                 }`}
                 data-active={active}
                 className={[
-                  "snap-start whitespace-nowrap px-4 py-2 text-[11px] uppercase tracking-[0.14em] font-medium border transition-colors min-h-[44px] flex items-center",
+                  "shrink-0 snap-start whitespace-nowrap px-4 py-2 text-[11px] uppercase tracking-[0.14em] font-medium border transition-colors min-h-[44px] flex items-center",
                   active
                     ? "bg-primary text-primary-foreground border-primary"
                     : "bg-transparent text-foreground/75 border-border/60 hover:border-primary hover:text-primary",
